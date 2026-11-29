@@ -19,6 +19,46 @@ _LIMITS = _CURRENTS + ('battery_discharge_depth',)
 _TOLERANCE = {name: 0.05 for name in _CURRENTS}
 MAX_BACKOFF_S = 3600.0  # a register that acks but never takes the value: ~3 writes an hour, not a minute
 
+# The inverter's Wi-Fi module sometimes answers a request with the reply to
+# the previous one. A Modbus read reply doesn't say which registers it holds,
+# and the library only checks its length, so with one-register reads in a row
+# the value of one setting arrived as the next one's (discharge depth read
+# 190 = raw discharge current 19.0 A, charge current read 360.0 = EMS power
+# limit 3600) and the writer rewrote a register that was fine, ~30 times a
+# day. Reading neighbouring registers in one request gives each read its own
+# reply length, so a leftover reply is rejected; a mismatch on an unchanged
+# target is also confirmed by a second read before it costs a write.
+READ_BLOCKS = (
+    ('ems_mode', 'ems_power_limit'),  # 47511-47512
+    ('battery_charge_current', 'battery_discharge_current', 'battery_discharge_depth'),  # 45353-45356
+)
+# Values a register can't hold - a reply meant for another request
+_PLAUSIBLE = {'battery_discharge_depth': (0, 100), 'battery_charge_current': (0, 100),
+              'battery_discharge_current': (0, 100)}
+
+
+async def read_settings_block(inverter, names) -> dict:
+    """Read settings stored in nearby registers with one Modbus request.
+    Inverters without the goodwe internals (test fakes) are read one setting
+    at a time."""
+    settings = getattr(inverter, '_settings', None)
+    if not hasattr(inverter, '_read_from_socket') or settings is None or any(n not in settings for n in names):
+        return {n: await inverter.read_setting(n) for n in names}
+    sensors = [settings[n] for n in names]
+    first = min(s.offset for s in sensors)
+    end = max(s.offset + (s.size_ + 1) // 2 for s in sensors)
+    response = await inverter._read_from_socket(inverter._read_command(first, end - first))
+    values = {}
+    for s in sensors:
+        response.seek(s.offset)
+        values[s.id_] = s.read_value(response)
+    return values
+
+
+def _plausible(name: str, value) -> bool:
+    low, high = _PLAUSIBLE.get(name, (None, None))
+    return value is None or low is None or low <= float(value) <= high
+
 
 def _matches(name: str, want, have) -> bool:
     if have is None or want is None:
@@ -74,6 +114,7 @@ class ControlWriter:
         self._warned_writes = False
         self._last_desired: Optional[dict] = None
         self._new_target = False  # writes since the last change of desired that didn't apply yet
+        self._confirmed = False  # a mismatch on an unchanged target was seen by two reads in a row
 
     def restart(self) -> None:
         """Forget retries, back-off and pending verification - for events
@@ -83,6 +124,7 @@ class ControlWriter:
         self._backoff_until = None
         self._backoff_s = self._error_backoff
         self._verify_at = None
+        self._confirmed = False
 
     def carry_state_from(self, other: 'ControlWriter') -> None:
         """Keep the daily write count, retries and back-off across inverter
@@ -118,12 +160,7 @@ class ControlWriter:
             self._last_desired = dict(desired)
             self._new_target = True
             self.restart()
-        if self.applied(desired):
-            self._new_target = False
-            self._attempts.clear()
-            self._backoff_until = None
-            self._backoff_s = self._error_backoff
-            self.last_error = None
+        if self._settled(desired):
             return
         if self._shadow:
             return
@@ -131,6 +168,15 @@ class ControlWriter:
             return
         if self._backoff_until is not None and now < self._backoff_until:
             return
+        if not self._new_target and not self._confirmed:
+            # It was applied and nothing asked for a change: a register the
+            # inverter reset, or a bad read. Only a second read tells.
+            seen = {n: self.readback.get(n) for n in MODE_SETTINGS if not _matches(n, desired[n], self.readback.get(n))}
+            await self._read_all(now)
+            if self._settled(desired):
+                logger.info(f'Control read-back {seen} not confirmed by a re-read - no write')
+                return
+            self._confirmed = True
         order = write_order(desired, self.readback)
         for name in order:
             attempts = self._attempts.get(name, 0)
@@ -155,12 +201,31 @@ class ControlWriter:
                 break  # the rest of the order may rely on this one - retry it all after verification
         self._verify_at = self._next_read = now + self._verify_delay
 
+    def _settled(self, desired: dict) -> bool:
+        if not self.applied(desired):
+            return False
+        self._new_target = False
+        self._confirmed = False
+        self._attempts.clear()
+        self._backoff_until = None
+        self._backoff_s = self._error_backoff
+        self.last_error = None
+        return True
+
     async def _read_all(self, now: float) -> None:
-        for name in REPORTED_SETTINGS:
+        blocked = {n for block in READ_BLOCKS for n in block}
+        groups = list(READ_BLOCKS) + [(n,) for n in REPORTED_SETTINGS if n not in blocked]
+        for names in groups:
             try:
-                self.readback[name] = await self._inverter.read_setting(name)
+                values = await read_settings_block(self._inverter, names)
             except Exception as e:
-                logger.debug(f'Control read of {name} failed: {e}')
+                logger.debug(f'Control read of {", ".join(names)} failed: {e}')
+                continue
+            for name, value in values.items():
+                if _plausible(name, value):
+                    self.readback[name] = value
+                else:
+                    logger.info(f'Control read-back {name} = {value} out of range - ignored')
         self._next_read = now + self._read_interval
         self._verify_at = None
 
