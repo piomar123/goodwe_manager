@@ -34,10 +34,13 @@ class FakeInverter:
         self.writes = []
         self.failing = set()
         self.failing_writes = set()
+        self.stale = {}  # name -> values the next reads return instead (replies meant for another request)
 
     async def read_setting(self, name):
         if name in self.failing:
             raise TimeoutError('no response')
+        if self.stale.get(name):
+            return self.stale[name].pop(0)
         for item in list(self.pending):
             visible_at, n, v = item
             if self.clock.t >= visible_at:
