@@ -242,7 +242,7 @@ mqtt:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `auto`, `charge`, `export`, `freeze_charge`, `freeze_export`, `standby` |
+| `mode` | `auto`, `charge`, `export`, `freeze_charge`, `freeze_export`, `standby`, `ems_standby` (experimental: the inverter's Battery Standby EMS mode 8) |
 | `power_w` | required for `charge`/`export`, optional for `standby` (its top-up power, default 1000 W); clamped to 100 W … `CONTROL_MAX_CHARGE_W` (charge) or `CONTROL_MAX_EXPORT_W` (export) (the inverter enforces the live BMS limit itself; `bms_charge_limit_w`/`bms_discharge_limit_w` in the state show it) |
 | `target_soc` | optional for `charge`/`export`/`freeze_charge`/`standby`: standby → tops up with `charge` once the SoC is 2 points below it, back to standby at the target (0 A also blocks the inverter's own DoD-holding top-up); above it standby doesn't discharge down to it; charge → `freeze_charge` once reached; export → `auto` once reached; freeze_charge (Predbat "Hold charging") → `auto` while the SoC is above it, then frozen there once reached. A freeze_charge target at or above the SoC freezes at once |
 

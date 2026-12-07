@@ -22,10 +22,12 @@ class Mode(str, Enum):
     FREEZE_CHARGE = 'freeze_charge'
     FREEZE_EXPORT = 'freeze_export'
     STANDBY = 'standby'  # both freezes: no charging and no discharge
+    EMS_STANDBY = 'ems_standby'  # experimental: the inverter's Battery Standby EMS mode
 
 
 EMS_AUTO = 1
 EMS_DISCHARGE_PV = 3
+EMS_BATTERY_STANDBY = 8
 EMS_CHARGE_BATTERY = 11
 
 # The five settings every mode fully specifies, and the ones only reported.
@@ -561,6 +563,7 @@ class Executor:
             Mode.FREEZE_CHARGE: (EMS_AUTO, 0, c, self._floor),
             Mode.FREEZE_EXPORT: (EMS_AUTO, 0, 0, m),
             Mode.STANDBY: (EMS_AUTO, 0, 0, self._floor),
+            Mode.EMS_STANDBY: (EMS_BATTERY_STANDBY, 0, c, m),
         }[mode]
         return {'ems_mode': ems, 'ems_power_limit': limit, 'battery_charge_current': charge_a,
                 'battery_discharge_current': d, 'battery_discharge_depth': depth}

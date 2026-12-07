@@ -863,3 +863,25 @@ class ExecutorStandbyTargetTest(unittest.TestCase):
     def test_dashboard_override_with_target(self):
         cmd = control.make_override('standby', '', '75', 60, NOW)
         self.assertEqual((cmd.mode, cmd.target_soc, cmd.power_w), (Mode.STANDBY, 75, None))
+
+
+class ExecutorEmsStandbyTest(unittest.TestCase):
+    """ems_standby: experimental, the inverter's own Battery Standby EMS mode
+    (8: battery power 0, no meter loop) with the normal limits, to measure
+    how it treats PV and the house load and whether leaving it overshoots."""
+
+    def test_settings(self):
+        ex = control.Executor(CFG)
+        ex.submit(Command(Mode.EMS_STANDBY, expires_at=at(600)))
+        self.assertEqual(ex.tick(S(50), NOW), {'ems_mode': 8, 'ems_power_limit': 0, 'battery_charge_current': 19.0,
+                                                'battery_discharge_current': 18.5, 'battery_discharge_depth': 14})
+        self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'ems_standby')
+
+    def test_parse_ignores_power_and_target(self):
+        cmd = control.parse_command(cmd_json(mode='ems_standby', power_w=500, target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.mode, cmd.power_w, cmd.target_soc), (Mode.EMS_STANDBY, None, None))
+
+    def test_off_grid_restores_auto(self):
+        ex = control.Executor(CFG)
+        ex.submit(Command(Mode.EMS_STANDBY, expires_at=at(600)))
+        self.assertEqual(ex.tick(S(50, off_grid=True), NOW), AUTO_SETTINGS)
