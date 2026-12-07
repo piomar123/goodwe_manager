@@ -118,13 +118,13 @@ class ConfigFromEnvTest(unittest.TestCase):
     def test_on_with_currents(self):
         cfg = control.config_from_env({'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19',
                                        'CONTROL_DISCHARGE_CURRENT_A': '18.5', 'CONTROL_MIN_SOC': '14'})
-        self.assertEqual(cfg, control.ControlConfig('on', 19.0, 18.5, 14, 3600, 300))
+        self.assertEqual(cfg, control.ControlConfig('on', 19.0, 18.5, 14, 300, 3600, 3600))
 
     def test_overrides(self):
         cfg = control.config_from_env({'CONTROL_MODE': 'shadow', 'CONTROL_CHARGE_CURRENT_A': '19',
                                        'CONTROL_DISCHARGE_CURRENT_A': '19', 'CONTROL_MIN_SOC': '10',
                                        'CONTROL_MAX_BATTERY_W': '3000', 'CONTROL_MAX_WRITES_PER_DAY': '100'})
-        self.assertEqual((cfg.min_soc, cfg.max_battery_w, cfg.max_writes_per_day), (10, 3000, 100))
+        self.assertEqual((cfg.min_soc, cfg.max_charge_w, cfg.max_export_w, cfg.max_writes_per_day), (10, 3000, 3000, 100))
 
     def test_invalid(self):
         ok = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
@@ -165,7 +165,7 @@ class SampleTest(unittest.TestCase):
                 self.assertEqual(control.Sample.from_runtime(data).off_grid, expected)
 
 
-CFG = control.ControlConfig('on', 19.0, 18.5, 14, 3400, 300)
+CFG = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400)
 S = control.Sample
 
 
@@ -700,3 +700,88 @@ class ComputeWarningsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecutorStandbyTest(unittest.TestCase):
+    """standby = both freezes at once: no charging (charge current 0) and no
+    discharge (on-grid minimum SoC at the current SoC). For resting the
+    battery, e.g. before measuring module voltages."""
+
+    def standby(self, soc=None):
+        ex = control.Executor(CFG)
+        if soc is not None:
+            warm(ex, soc)
+        ex.submit(Command(Mode.STANDBY, expires_at=at(3600)))
+        return ex
+
+    def test_parse(self):
+        cmd = control.parse_command(cmd_json(mode='standby', ttl_s=600), NOW)
+        self.assertEqual((cmd.mode, cmd.power_w, cmd.target_soc), (Mode.STANDBY, None, None))
+
+    def test_parse_ignores_power_and_target(self):
+        cmd = control.parse_command(cmd_json(mode='standby', power_w=500, target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.power_w, cmd.target_soc), (None, None))
+
+    def test_blocks_charge_and_discharge(self):
+        ex = self.standby(55.7)
+        self.assertEqual(ex.tick(S(55.7), NOW), {'ems_mode': 1, 'ems_power_limit': 0, 'battery_charge_current': 0,
+                                                  'battery_discharge_current': 18.5, 'battery_discharge_depth': 55})
+        self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'standby')
+
+    def test_floor_never_drops_below_min_soc(self):
+        ex = self.standby(8)
+        self.assertEqual(ex.tick(S(8), NOW)['battery_discharge_depth'], 14)
+
+    def test_waits_for_soc_without_charging(self):
+        # No floor yet: block charging only rather than guess a floor.
+        ex = self.standby()
+        settings = ex.tick(S(55), NOW)
+        self.assertEqual((settings['battery_charge_current'], settings['battery_discharge_depth']), (0, 14))
+        self.assertEqual(ex.snapshot(NOW)['reason'], 'waiting for SoC')
+
+    def test_off_grid_restores_auto(self):
+        ex = self.standby(50)
+        self.assertEqual(ex.tick(S(50, off_grid=True), NOW), AUTO_SETTINGS)
+
+    def test_stop_requests_do_not_clear_it(self):
+        ex = self.standby(50)
+        for domain in ('charge', 'export'):
+            ex.submit(Command(Mode.AUTO, source='predbat', stop=domain))
+        self.assertEqual(ex.tick(S(50), NOW)['battery_charge_current'], 0)
+
+    def test_dashboard_override(self):
+        cmd = control.make_override('standby', '', '', 120, NOW)
+        self.assertEqual((cmd.mode, cmd.expires_at), (Mode.STANDBY, NOW + timedelta(hours=2)))
+
+
+class ExecutorSplitCapsTest(unittest.TestCase):
+    """Charge and export power are capped separately (a larger battery may
+    charge faster than the grid operator allows it to export)."""
+
+    def test_charge_and_export_caps(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, max_charge_w=7200, max_export_w=3600)
+        cases = [(charge(8000), 7200), (charge(5000), 5000),
+                 (Command(Mode.EXPORT, 5000, None, 'p', at(600)), 3600),
+                 (Command(Mode.EXPORT, 3000, None, 'p', at(600)), 3000)]
+        for cmd, expected in cases:
+            with self.subTest(cmd):
+                ex = control.Executor(cfg)
+                ex.submit(cmd)
+                self.assertEqual(ex.tick(S(50), NOW)['ems_power_limit'], expected)
+                self.assertEqual(ex.snapshot(NOW)['power_clamped'], expected != cmd.power_w)
+
+    def test_env_split_caps(self):
+        base = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
+                'CONTROL_MIN_SOC': '10'}
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_CHARGE_W': '7200', 'CONTROL_MAX_EXPORT_W': '3600'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (7200, 3600))
+
+    def test_env_old_single_cap_sets_both(self):
+        base = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
+                'CONTROL_MIN_SOC': '10'}
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_BATTERY_W': '3000'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (3000, 3000))
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_BATTERY_W': '3000', 'CONTROL_MAX_CHARGE_W': '7200'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (7200, 3000))
+        cfg = control.config_from_env(base)
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (3600, 3600))

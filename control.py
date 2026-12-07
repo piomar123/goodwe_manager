@@ -21,6 +21,7 @@ class Mode(str, Enum):
     EXPORT = 'export'
     FREEZE_CHARGE = 'freeze_charge'
     FREEZE_EXPORT = 'freeze_export'
+    STANDBY = 'standby'  # both freezes: no charging and no discharge
 
 
 EMS_AUTO = 1
@@ -35,6 +36,7 @@ MODE_SETTINGS = ('ems_mode', 'ems_power_limit', 'battery_charge_current', 'batte
 REPORTED_SETTINGS = MODE_SETTINGS + ('soc_upper_limit', 'work_mode')
 
 POWERED_MODES = (Mode.CHARGE, Mode.EXPORT)
+FLOOR_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # the minimum SoC follows the SoC
 STOP_DOMAINS = {'charge': (Mode.CHARGE, Mode.FREEZE_CHARGE), 'export': (Mode.EXPORT, Mode.FREEZE_EXPORT)}
 MIN_POWER_W = 100
 MAX_EXPIRY = timedelta(minutes=60)
@@ -168,8 +170,9 @@ class ControlConfig:
     charge_current_a: float
     discharge_current_a: float
     min_soc: int  # normal battery_discharge_depth, restored whenever not frozen
-    max_battery_w: int = 3600
     max_writes_per_day: int = 300
+    max_charge_w: int = 3600  # charge setpoint ceiling
+    max_export_w: int = 3600  # export setpoint ceiling (may be lower, e.g. grid operator's limit)
 
 
 def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
@@ -195,9 +198,11 @@ def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
     if not 0 <= min_soc <= 100:
         raise ValueError('CONTROL_MIN_SOC must be 0-100')
 
+    both = int(env.get('CONTROL_MAX_BATTERY_W') or 3600)  # older single cap, the default for both
     return ControlConfig(mode, current('CONTROL_CHARGE_CURRENT_A'), current('CONTROL_DISCHARGE_CURRENT_A'), min_soc,
-                         int(env.get('CONTROL_MAX_BATTERY_W') or 3600),
-                         int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300))
+                         int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300),
+                         int(env.get('CONTROL_MAX_CHARGE_W') or both),
+                         int(env.get('CONTROL_MAX_EXPORT_W') or both))
 
 
 def _float_or_none(value) -> Optional[float]:
@@ -377,10 +382,10 @@ class Executor:
         else:
             mode, reason = self._targets(active, sample, now, reason)
             mode, reason = self._apply_reserve(mode, sample, now, reason)
-        if mode is Mode.FREEZE_CHARGE and self._floor is None and len(self._soc_window) < MIN_FLOOR_SAMPLES:
+        if mode in FLOOR_MODES and self._floor is None and len(self._soc_window) < MIN_FLOOR_SAMPLES:
             # A guessed floor above the real SoC would make the inverter's DoD
-            # Holding charge from the grid.
-            mode, reason = Mode.AUTO, 'waiting for SoC'
+            # Holding charge from the grid. Standby still blocks charging.
+            mode, reason = (Mode.FREEZE_EXPORT if mode is Mode.STANDBY else Mode.AUTO), 'waiting for SoC'
         self._update_floor(mode)
         power = self._clamp(active.power_w if active is not None and mode in POWERED_MODES else None, mode, sample)
         self._bms_limits_w = tuple(None if not (a and sample.battery_v and a > 0 and sample.battery_v > 0)
@@ -400,7 +405,7 @@ class Executor:
 
     def _update_floor(self, mode: Mode) -> None:
         min_soc, soc = self._config.min_soc, self._last_soc
-        if mode is Mode.FREEZE_CHARGE:
+        if mode in FLOOR_MODES:
             whole = int(self._steady_soc())
             if self._floor is None:
                 self._floor = max(min_soc, whole)
@@ -517,7 +522,8 @@ class Executor:
         # Only the fixed config maximum: the inverter enforces the live BMS
         # limit itself, and following it made the setpoint track voltage
         # jitter (a write every second while the BMS tapers).
-        clamped = max(MIN_POWER_W, min(power, self._config.max_battery_w))
+        cap = self._config.max_charge_w if mode is Mode.CHARGE else self._config.max_export_w
+        clamped = max(MIN_POWER_W, min(power, cap))
         self._clamped = clamped != power
         return clamped
 
@@ -529,6 +535,7 @@ class Executor:
             Mode.EXPORT: (EMS_DISCHARGE_PV, power, c, m),
             Mode.FREEZE_CHARGE: (EMS_AUTO, 0, c, self._floor),
             Mode.FREEZE_EXPORT: (EMS_AUTO, 0, 0, m),
+            Mode.STANDBY: (EMS_AUTO, 0, 0, self._floor),
         }[mode]
         return {'ems_mode': ems, 'ems_power_limit': limit, 'battery_charge_current': charge_a,
                 'battery_discharge_current': d, 'battery_discharge_depth': depth}

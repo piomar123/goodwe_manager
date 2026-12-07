@@ -242,11 +242,11 @@ mqtt:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `auto`, `charge`, `export`, `freeze_charge`, `freeze_export` |
-| `power_w` | required for `charge`/`export`; clamped to 100 W … `CONTROL_MAX_BATTERY_W` (the inverter enforces the live BMS limit itself; `bms_charge_limit_w`/`bms_discharge_limit_w` in the state show it) |
+| `mode` | `auto`, `charge`, `export`, `freeze_charge`, `freeze_export`, `standby` |
+| `power_w` | required for `charge`/`export`; clamped to 100 W … `CONTROL_MAX_CHARGE_W` (charge) or `CONTROL_MAX_EXPORT_W` (export) (the inverter enforces the live BMS limit itself; `bms_charge_limit_w`/`bms_discharge_limit_w` in the state show it) |
 | `target_soc` | optional for `charge`/`export`/`freeze_charge`: charge → `freeze_charge` once reached; export → `auto` once reached; freeze_charge (Predbat "Hold charging") → `auto` while the SoC is above it, then frozen there once reached. A freeze_charge target at or above the SoC freezes at once |
 
-`freeze_charge` raises the on-grid minimum SoC (`battery_discharge_depth`) to the current SoC (never below `CONTROL_MIN_SOC`) and follows a rising SoC in 3-point steps; before the first SoC reading it stays `auto` (`reason: waiting for SoC`). The inverter only discharges again 5 points above its minimum, so a freeze ending near `CONTROL_MIN_SOC` shows a warning.
+`freeze_charge` raises the on-grid minimum SoC (`battery_discharge_depth`) to the current SoC (never below `CONTROL_MIN_SOC`) and follows a rising SoC in 3-point steps; before the first SoC reading it stays `auto` (`reason: waiting for SoC`). `standby` is both freezes at once: charge current 0 plus the same minimum-SoC floor (before the first SoC reading only the charging is blocked). It is not sent by Predbat; use it from the dashboard override (up to 12 h) or a manual command, e.g. to rest the battery before measuring it. The inverter only discharges again 5 points above its minimum, so a freeze ending near `CONTROL_MIN_SOC` shows a warning.
 | `ttl_s` / `expires_at` | one required unless `mode` is `auto`; max 3600 s / 60 min ahead. Re-send before it runs out (Predbat: `repeat: true`) |
 | `stop` | with `mode: auto` only: `charge` or `export` - clears the current command only if it is in that domain |
 | `source`, `id` | free text, echoed in the state |
@@ -439,7 +439,7 @@ goodwe_control:
   max: 10
   fields:
     control_mode:
-      description: "auto, charge, export, freeze_charge or freeze_export"
+      description: "auto, charge, export, freeze_charge, freeze_export or standby"
     power:
       description: "W, for charge/export"
     target_soc:
@@ -601,7 +601,7 @@ battery and inverter sizes, replace them with yours):
 (discharge down to the limit, then hold); an executor without that support
 ignores it and freezes at the current SoC.
 
-Predbat runtime settings (HA entities, not `apps.yaml`): `set_charge_freeze` and `set_export_freeze` on (expert mode), `set_reserve_enable` on, `set_reserve_min` ~12 (the executor warns below 10 %), `best_soc_min` ~15 % and `best_soc_keep` 20-25 % of 7.1 kWh (see the spec's "Predbat battery model" section; the BMS SoC resyncs around 22-18 %, so levels are a trade-off, not a hard limit), `set_charge_low_power` / `set_export_low_power` on. Keep `battery_rate_max` at the battery's representative rate (3600 W here) - `CONTROL_MAX_BATTERY_W` is only a ceiling above it.
+Predbat runtime settings (HA entities, not `apps.yaml`): `set_charge_freeze` and `set_export_freeze` on (expert mode), `set_reserve_enable` on, `set_reserve_min` ~12 (the executor warns below 10 %), `best_soc_min` ~15 % and `best_soc_keep` 20-25 % of 7.1 kWh (see the spec's "Predbat battery model" section; the BMS SoC resyncs around 22-18 %, so levels are a trade-off, not a hard limit), `set_charge_low_power` / `set_export_low_power` on. Keep `battery_rate_max` at the battery's representative rate (3600 W here) - `CONTROL_MAX_CHARGE_W` / `CONTROL_MAX_EXPORT_W` are only ceilings above it.
 
 ## Failure behavior
 

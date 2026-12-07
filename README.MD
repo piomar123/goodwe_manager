@@ -180,6 +180,7 @@ isn't frozen.
 | Freeze charging | `freeze_charge` | EMS 1 (Auto), on-grid minimum SoC raised to the current SoC | no discharge; surplus PV still charges |
 | Hold charging | `freeze_charge` with `target_soc` below the SoC | as `auto` until the SoC is down to the target, then as Freeze charging | discharges to the target, then holds it |
 | Freeze exporting | `freeze_export` | EMS 1 (Auto), charge current 0 | no charging; surplus exported, battery covers the deficit |
+| (manual only) | `standby` | EMS 1 (Auto), charge current 0 and on-grid minimum SoC raised to the current SoC | battery idle: PV covers the house, the rest is exported, the shortfall comes from the grid. For resting the battery (measuring module voltages, before disconnecting it); off-grid it falls back to `auto` like every mode |
 
 The Predbat column follows the `apps.yaml` services in [`MQTT_TOPICS.md`](MQTT_TOPICS.md#home-assistant--predbat-example).
 Hold exporting is Predbat stopping an export once its target is reached (`stop: export`). The

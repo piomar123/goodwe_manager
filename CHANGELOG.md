@@ -8,6 +8,11 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- Control: new `standby` mode (no charging, no discharge; dashboard override
+  or a manual command) and separate setpoint ceilings `CONTROL_MAX_CHARGE_W`
+  / `CONTROL_MAX_EXPORT_W`. `CONTROL_MAX_BATTERY_W` still works and is the
+  default for both, so existing `.env` files need no change.
+
 - Settlement and savings stats: `/stats` shows hourly-netted import/export
   (kWh, zl), the deposit credit, and savings vs no PV/battery per day, month
   and year, with a payback chart. New optional `.env` keys
