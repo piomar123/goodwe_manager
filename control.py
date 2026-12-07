@@ -42,6 +42,8 @@ FLOOR_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # the minimum SoC follows the 
 TARGET_ONLY_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # take target_soc without power_w
 STANDBY_TOP_UP_W = 1000  # standby top-up power when the command gives none
 STANDBY_TOP_UP_HYSTERESIS = 2  # standby tops up once the SoC is this far below its target
+# Transition guard intermediate states: (ems_mode, ems_power_limit)
+TRANSITION_VIA = ('charge', 'ems_standby', 'export')
 STOP_DOMAINS = {'charge': (Mode.CHARGE, Mode.FREEZE_CHARGE), 'export': (Mode.EXPORT, Mode.FREEZE_EXPORT)}
 MIN_POWER_W = 100
 MAX_EXPIRY = timedelta(minutes=60)
@@ -178,6 +180,11 @@ class ControlConfig:
     max_writes_per_day: int = 300
     max_charge_w: int = 3600  # charge setpoint ceiling
     max_export_w: int = 3600  # export setpoint ceiling (may be lower, e.g. grid operator's limit)
+    # Experimental, leaving charge for a non-charging mode: hold an intermediate
+    # state this long with the final minimum SoC (+ offset) already written.
+    transition_guard_s: int = 0  # 0 = off
+    transition_via: str = 'charge'  # one of TRANSITION_VIA
+    transition_floor_offset: int = 0
 
 
 def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
@@ -204,10 +211,17 @@ def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
         raise ValueError('CONTROL_MIN_SOC must be 0-100')
 
     both = int(env.get('CONTROL_MAX_BATTERY_W') or 3600)  # older single cap, the default for both
+    guard_s = int(env.get('CONTROL_TRANSITION_GUARD_S') or 0)
+    via = (env.get('CONTROL_TRANSITION_VIA') or 'charge').strip().lower()
+    offset = int(env.get('CONTROL_TRANSITION_FLOOR_OFFSET') or 0)
+    if guard_s < 0 or via not in TRANSITION_VIA or not 0 <= offset <= 100:
+        raise ValueError(f'CONTROL_TRANSITION_GUARD_S >= 0, CONTROL_TRANSITION_VIA one of {TRANSITION_VIA}, '
+                         'CONTROL_TRANSITION_FLOOR_OFFSET 0-100')
     return ControlConfig(mode, current('CONTROL_CHARGE_CURRENT_A'), current('CONTROL_DISCHARGE_CURRENT_A'), min_soc,
                          int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300),
                          int(env.get('CONTROL_MAX_CHARGE_W') or both),
-                         int(env.get('CONTROL_MAX_EXPORT_W') or both))
+                         int(env.get('CONTROL_MAX_EXPORT_W') or both),
+                         guard_s, via, offset)
 
 
 def _float_or_none(value) -> Optional[float]:
@@ -300,6 +314,7 @@ class Executor:
         self._soc_window: deque = deque()  # (time, soc) of the last TARGET_DEBOUNCE
         self._floor: Optional[int] = None
         self._min_soc_hold = False
+        self._guard_until: Optional[datetime] = None
 
     # --- inputs ---------------------------------------------------------
     def submit(self, cmd: Command) -> None:
@@ -381,7 +396,8 @@ class Executor:
         while len(self._soc_window) > MIN_FLOOR_SAMPLES and now - self._soc_window[0][0] > TARGET_DEBOUNCE:
             self._soc_window.popleft()
         active, reason = self._active(now)  # always: keeps expiry running off-grid too
-        if self._update_off_grid(sample.off_grid, now):
+        off_grid = self._update_off_grid(sample.off_grid, now)
+        if off_grid:
             # Backup side depends on the battery: never keep a current at 0.
             active, mode, reason = None, Mode.AUTO, 'off-grid'
         else:
@@ -399,10 +415,27 @@ class Executor:
         self._bms_limits_w = tuple(None if not (a and sample.battery_v and a > 0 and sample.battery_v > 0)
                                    else int(a * sample.battery_v)
                                    for a in (sample.bms_charge_limit_a, sample.bms_discharge_limit_a))
+        settings = self._settings(mode, power)
+        if off_grid or mode in POWERED_MODES:
+            self._guard_until = None
+        elif self._effective is Mode.CHARGE and self._config.transition_guard_s > 0:
+            self._guard_until = now + timedelta(seconds=self._config.transition_guard_s)
+        if self._guard_until is not None and now >= self._guard_until:
+            self._guard_until = None
+        if self._guard_until is not None:
+            settings = self._guarded(mode, settings)
         if mode is not self._effective or self._since is None:
             self._since = now
         self._effective, self._reason, self._power_applied = mode, reason, power
-        return self._settings(mode, power)
+        return settings
+
+    def _guarded(self, mode: Mode, settings: dict) -> dict:
+        ems, limit = {'charge': (EMS_CHARGE_BATTERY, MIN_POWER_W), 'ems_standby': (EMS_BATTERY_STANDBY, 0),
+                      'export': (EMS_DISCHARGE_PV, MIN_POWER_W)}[self._config.transition_via]
+        depth = settings['battery_discharge_depth']
+        if mode in FLOOR_MODES and depth is not None:
+            depth = min(100, depth + self._config.transition_floor_offset)
+        return {**settings, 'ems_mode': ems, 'ems_power_limit': limit, 'battery_discharge_depth': depth}
 
     def _steady_soc(self) -> float:
         """Lowest SoC of the last TARGET_DEBOUNCE (last known if none): a
@@ -593,6 +626,7 @@ class Executor:
             'bms_charge_limit_w': self._bms_limits_w[0],
             'bms_discharge_limit_w': self._bms_limits_w[1],
             'freeze_floor': self._floor,
+            'transition_guard': self._guard_until is not None,
         }
 
 
