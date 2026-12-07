@@ -724,9 +724,13 @@ class ExecutorStandbyTest(unittest.TestCase):
         cmd = control.parse_command(cmd_json(mode='standby', ttl_s=600), NOW)
         self.assertEqual((cmd.mode, cmd.power_w, cmd.target_soc), (Mode.STANDBY, None, None))
 
-    def test_parse_ignores_power_and_target(self):
+    def test_parse_takes_target_and_top_up_power(self):
         cmd = control.parse_command(cmd_json(mode='standby', power_w=500, target_soc=50, ttl_s=60), NOW)
-        self.assertEqual((cmd.power_w, cmd.target_soc), (None, None))
+        self.assertEqual((cmd.power_w, cmd.target_soc), (500, 50))
+
+    def test_parse_power_optional(self):
+        cmd = control.parse_command(cmd_json(mode='standby', target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.power_w, cmd.target_soc), (None, 50))
 
     def test_blocks_charge_and_discharge(self):
         ex = self.standby(55.7)
@@ -791,3 +795,71 @@ class ExecutorSplitCapsTest(unittest.TestCase):
         self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (7200, 3000))
         cfg = control.config_from_env(base)
         self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (3600, 3600))
+
+
+class ExecutorStandbyTargetTest(unittest.TestCase):
+    """standby with target_soc: 0 A keeps the inverter's own DoD holding from
+    topping up, so the executor tops up itself with charge mode once the SoC
+    is 2 points below the target, back to standby once it reaches it."""
+
+    def standby(self, soc, target=80, power=None):
+        ex = control.Executor(CFG)
+        warm(ex, soc)
+        ex.submit(Command(Mode.STANDBY, power, target, 'manual', at(3600)))
+        return ex
+
+    def test_at_or_above_target_is_plain_standby(self):
+        for soc in (80, 79, 90):
+            with self.subTest(soc):
+                ex = self.standby(soc)
+                settings = ex.tick(S(soc), NOW)
+                self.assertEqual((settings['ems_mode'], settings['battery_charge_current']), (1, 0))
+                self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'standby')
+
+    def test_tops_up_two_below_target(self):
+        ex = self.standby(78)
+        settings = ex.tick(S(78), NOW)  # first sample of a new command skips the debounce
+        self.assertEqual((settings['ems_mode'], settings['ems_power_limit'], settings['battery_charge_current'],
+                          settings['battery_discharge_depth']), (11, 1000, 19.0, 14))
+        snap = ex.snapshot(NOW)
+        self.assertEqual((snap['effective_mode'], snap['reason']), ('charge', 'standby top-up'))
+
+    def test_top_up_power_from_command_capped_by_charge_max(self):
+        self.assertEqual(self.standby(70, power=2500).tick(S(70), NOW)['ems_power_limit'], 2500)
+        self.assertEqual(self.standby(70, power=9000).tick(S(70), NOW)['ems_power_limit'], 3400)
+
+    def test_drift_starts_top_up_after_debounce(self):
+        ex = self.standby(80)
+        ex.tick(S(80), at(0))
+        self.assertEqual(ex.tick(S(78), at(10))['ems_mode'], 1)
+        self.assertEqual(ex.tick(S(78), at(39))['ems_mode'], 1)
+        self.assertEqual(ex.tick(S(78), at(40))['ems_mode'], 11)
+
+    def test_one_point_flicker_does_not_top_up(self):
+        ex = self.standby(80)
+        for t in range(0, 300, 10):
+            self.assertEqual(ex.tick(S(79 if t % 20 else 80), at(t))['ems_mode'], 1)
+
+    def test_top_up_ends_at_target_then_stays_standby(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(80), at(100))['ems_mode'], 11)  # debounce starts
+        settings = ex.tick(S(80), at(130))
+        self.assertEqual((settings['ems_mode'], settings['battery_charge_current']), (1, 0))
+        snap = ex.snapshot(at(130))
+        self.assertEqual((snap['effective_mode'], snap['reason']), ('standby', 'target_soc reached'))
+        self.assertEqual(ex.tick(S(79), at(200))['ems_mode'], 1)
+
+    def test_top_up_keeps_charging_on_missing_soc(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(None), at(10))['ems_mode'], 11)
+
+    def test_off_grid_restores_auto(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(78, off_grid=True), at(10)), AUTO_SETTINGS)
+
+    def test_dashboard_override_with_target(self):
+        cmd = control.make_override('standby', '', '75', 60, NOW)
+        self.assertEqual((cmd.mode, cmd.target_soc, cmd.power_w), (Mode.STANDBY, 75, None))

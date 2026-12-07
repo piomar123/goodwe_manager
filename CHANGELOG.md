@@ -9,7 +9,8 @@ grouped under `Unreleased` until that changes.
 ### Changed
 
 - Control: new `standby` mode (no charging, no discharge; dashboard override
-  or a manual command) and separate setpoint ceilings `CONTROL_MAX_CHARGE_W`
+  or a manual command; with `target_soc` it tops up with charge mode from 2
+  points below the target) and separate setpoint ceilings `CONTROL_MAX_CHARGE_W`
   / `CONTROL_MAX_EXPORT_W`. `CONTROL_MAX_BATTERY_W` still works and is the
   default for both, so existing `.env` files need no change.
 

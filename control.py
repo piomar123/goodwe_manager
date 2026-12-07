@@ -37,6 +37,9 @@ REPORTED_SETTINGS = MODE_SETTINGS + ('soc_upper_limit', 'work_mode')
 
 POWERED_MODES = (Mode.CHARGE, Mode.EXPORT)
 FLOOR_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # the minimum SoC follows the SoC
+TARGET_ONLY_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # take target_soc without power_w
+STANDBY_TOP_UP_W = 1000  # standby top-up power when the command gives none
+STANDBY_TOP_UP_HYSTERESIS = 2  # standby tops up once the SoC is this far below its target
 STOP_DOMAINS = {'charge': (Mode.CHARGE, Mode.FREEZE_CHARGE), 'export': (Mode.EXPORT, Mode.FREEZE_EXPORT)}
 MIN_POWER_W = 100
 MAX_EXPIRY = timedelta(minutes=60)
@@ -86,12 +89,12 @@ def parse_command(payload, now: datetime) -> Command:
         raise CommandError(f"unknown mode: {data.get('mode')!r}") from None
 
     power = target = None
-    if mode in POWERED_MODES:
+    if mode in POWERED_MODES or (mode is Mode.STANDBY and data.get('power_w') is not None):
         power = _number(data.get('power_w'), 'power_w')
         if power <= 0:
             raise CommandError(f'{mode.value} needs a positive power_w')
         power = int(power)
-    if (mode in POWERED_MODES or mode is Mode.FREEZE_CHARGE) and data.get('target_soc') is not None:
+    if mode in POWERED_MODES + TARGET_ONLY_MODES and data.get('target_soc') is not None:
         target = _number(data['target_soc'], 'target_soc')
         if not 0 <= target <= 100:
             raise CommandError('target_soc must be 0-100')
@@ -387,7 +390,10 @@ class Executor:
             # Holding charge from the grid. Standby still blocks charging.
             mode, reason = (Mode.FREEZE_EXPORT if mode is Mode.STANDBY else Mode.AUTO), 'waiting for SoC'
         self._update_floor(mode)
-        power = self._clamp(active.power_w if active is not None and mode in POWERED_MODES else None, mode, sample)
+        power = None
+        if active is not None and mode in POWERED_MODES:
+            power = active.power_w if active.mode in POWERED_MODES else (active.power_w or STANDBY_TOP_UP_W)
+        power = self._clamp(power, mode, sample)
         self._bms_limits_w = tuple(None if not (a and sample.battery_v and a > 0 and sample.battery_v > 0)
                                    else int(a * sample.battery_v)
                                    for a in (sample.bms_charge_limit_a, sample.bms_discharge_limit_a))
@@ -441,6 +447,8 @@ class Executor:
         self._charge_latched = self._export_latched = self._hold_latched = False
         self._charge_deb, self._export_deb, self._hold_deb = _Debounce(), _Debounce(), _Debounce()
         self._charge_release_deb = _Debounce()
+        self._top_up_latched = False
+        self._top_up_deb, self._top_up_release_deb = _Debounce(), _Debounce()
         self._fresh = True  # first SoC sample of a new command skips the debounce
 
     def _active(self, now: datetime):
@@ -464,8 +472,25 @@ class Executor:
         soc, target, fresh = sample.soc, active.target_soc, self._fresh
         if soc is not None:
             self._fresh = False
-        if target is None or soc is None and not (self._charge_latched or self._export_latched or self._hold_latched):
+        if target is None or soc is None and not (self._charge_latched or self._export_latched or self._hold_latched
+                                                  or self._top_up_latched):
             return active.mode, reason
+        if active.mode is Mode.STANDBY:
+            # 0 A also blocks the inverter's own top-up (DoD holding), so the
+            # executor tops up itself: charge mode from 2 points below the
+            # target until the target is reached, then standby again.
+            if self._top_up_latched:
+                if soc is not None and ((fresh and soc >= target) or self._top_up_release_deb.update(soc >= target, now)):
+                    self._top_up_latched = False
+                    self._top_up_release_deb.reset()
+                    self._top_up_deb.reset()
+                    return Mode.STANDBY, 'target_soc reached'
+                return Mode.CHARGE, 'standby top-up'
+            low = soc <= target - STANDBY_TOP_UP_HYSTERESIS
+            if (fresh and low) or self._top_up_deb.update(low, now):
+                self._top_up_latched = True
+                return Mode.CHARGE, 'standby top-up'
+            return Mode.STANDBY, reason
         if active.mode is Mode.FREEZE_CHARGE:
             # Predbat "Hold charging": the battery may discharge down to the
             # target, then is frozen there. At or below it on arrival (FrzChrg
