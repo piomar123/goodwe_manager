@@ -101,9 +101,15 @@ class MakeOverrideTest(unittest.TestCase):
         self.assertEqual((cmd.power_w, cmd.target_soc), (None, None))
 
     def test_duration_bounds(self):
-        for bad in ('14', '721', 'x'):
+        for bad in ('0', '-5', '721', 'x'):
             with self.subTest(bad), self.assertRaises(CommandError):
                 control.make_override('auto', '', '', bad, NOW)
+
+    def test_duration_down_to_one_minute(self):
+        for ok, minutes in (('1', 1), ('720', 720)):
+            with self.subTest(ok):
+                cmd = control.make_override('standby', '', '', ok, NOW)
+                self.assertEqual(cmd.expires_at, NOW + timedelta(minutes=minutes))
 
     def test_charge_needs_power(self):
         with self.assertRaises(CommandError):

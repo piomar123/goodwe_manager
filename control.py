@@ -40,7 +40,7 @@ FLOOR_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # the minimum SoC follows the 
 STOP_DOMAINS = {'charge': (Mode.CHARGE, Mode.FREEZE_CHARGE), 'export': (Mode.EXPORT, Mode.FREEZE_EXPORT)}
 MIN_POWER_W = 100
 MAX_EXPIRY = timedelta(minutes=60)
-OVERRIDE_MIN = timedelta(minutes=15)
+OVERRIDE_MIN = timedelta(minutes=1)
 OVERRIDE_MAX = timedelta(hours=12)
 MAX_INVERTER_CURRENT_A = 25.0
 
@@ -134,7 +134,7 @@ def make_override(mode: str, power_w, target_soc, duration_min, now: datetime) -
     except (TypeError, ValueError):
         raise CommandError('duration must be whole minutes') from None
     if not OVERRIDE_MIN <= duration <= OVERRIDE_MAX:
-        raise CommandError('duration must be 15 min - 12 h')
+        raise CommandError('duration must be 1 min - 12 h')
     fields: dict = {'mode': mode, 'source': 'dashboard', 'ttl_s': 1}
     if power_w not in (None, ''):
         fields['power_w'] = float(power_w)
