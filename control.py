@@ -185,6 +185,8 @@ class ControlConfig:
     transition_guard_s: int = 0  # 0 = off
     transition_via: str = 'charge'  # one of TRANSITION_VIA
     transition_floor_offset: int = 0
+    transition_power_w: int = 0  # setpoint held via charge/export; 0 = MIN_POWER_W
+    transition_floor: str = 'early'  # 'early': final minimum SoC during the guard; 'late': only with Auto
 
 
 def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
@@ -214,14 +216,18 @@ def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
     guard_s = int(env.get('CONTROL_TRANSITION_GUARD_S') or 0)
     via = (env.get('CONTROL_TRANSITION_VIA') or 'charge').strip().lower()
     offset = int(env.get('CONTROL_TRANSITION_FLOOR_OFFSET') or 0)
-    if guard_s < 0 or via not in TRANSITION_VIA or not 0 <= offset <= 100:
+    guard_power = int(env.get('CONTROL_TRANSITION_POWER_W') or 0)
+    floor = (env.get('CONTROL_TRANSITION_FLOOR') or 'early').strip().lower()
+    if (guard_s < 0 or via not in TRANSITION_VIA or not 0 <= offset <= 100 or guard_power < 0
+            or floor not in ('early', 'late')):
         raise ValueError(f'CONTROL_TRANSITION_GUARD_S >= 0, CONTROL_TRANSITION_VIA one of {TRANSITION_VIA}, '
-                         'CONTROL_TRANSITION_FLOOR_OFFSET 0-100')
+                         'CONTROL_TRANSITION_FLOOR_OFFSET 0-100, CONTROL_TRANSITION_POWER_W >= 0, '
+                         'CONTROL_TRANSITION_FLOOR early or late')
     return ControlConfig(mode, current('CONTROL_CHARGE_CURRENT_A'), current('CONTROL_DISCHARGE_CURRENT_A'), min_soc,
                          int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300),
                          int(env.get('CONTROL_MAX_CHARGE_W') or both),
                          int(env.get('CONTROL_MAX_EXPORT_W') or both),
-                         guard_s, via, offset)
+                         guard_s, via, offset, guard_power, floor)
 
 
 def _float_or_none(value) -> Optional[float]:
@@ -430,10 +436,13 @@ class Executor:
         return settings
 
     def _guarded(self, mode: Mode, settings: dict) -> dict:
-        ems, limit = {'charge': (EMS_CHARGE_BATTERY, MIN_POWER_W), 'ems_standby': (EMS_BATTERY_STANDBY, 0),
-                      'export': (EMS_DISCHARGE_PV, MIN_POWER_W)}[self._config.transition_via]
+        held = self._config.transition_power_w or MIN_POWER_W
+        ems, limit = {'charge': (EMS_CHARGE_BATTERY, held), 'ems_standby': (EMS_BATTERY_STANDBY, 0),
+                      'export': (EMS_DISCHARGE_PV, held)}[self._config.transition_via]
         depth = settings['battery_discharge_depth']
-        if mode in FLOOR_MODES and depth is not None:
+        if self._config.transition_floor == 'late':
+            depth = self._config.min_soc  # what charge mode had written
+        elif mode in FLOOR_MODES and depth is not None:
             depth = min(100, depth + self._config.transition_floor_offset)
         return {**settings, 'ems_mode': ems, 'ems_power_limit': limit, 'battery_discharge_depth': depth}
 

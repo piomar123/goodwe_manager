@@ -959,6 +959,35 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         ex.tick(S(80), at(31))
         self.assertEqual(ex.tick(S(80, off_grid=True), at(33)), AUTO_SETTINGS)
 
+    def test_guard_power_configurable(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, 15, 'charge', 0, 1000)
+        ex = self.charged(cfg)
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 1000, 79))
+
+    def test_late_floor_keeps_charge_floor_until_auto(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, 15, 'charge', 0, 0, 'late')
+        ex = self.charged(cfg)
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 14))
+        s = ex.tick(S(80), at(46))
+        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 79))
+
+    def test_guard_power_and_floor_from_env(self):
+        env = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '18.5',
+               'CONTROL_MIN_SOC': '10', 'CONTROL_TRANSITION_GUARD_S': '20',
+               'CONTROL_TRANSITION_POWER_W': '1000', 'CONTROL_TRANSITION_FLOOR': 'late'}
+        cfg = control.config_from_env(env)
+        self.assertEqual((cfg.transition_power_w, cfg.transition_floor), (1000, 'late'))
+        cfg = control.config_from_env({**env, 'CONTROL_TRANSITION_POWER_W': '', 'CONTROL_TRANSITION_FLOOR': ''})
+        self.assertEqual((cfg.transition_power_w, cfg.transition_floor), (0, 'early'))
+        with self.assertRaises(ValueError):
+            control.config_from_env({**env, 'CONTROL_TRANSITION_FLOOR': 'never'})
+        with self.assertRaises(ValueError):
+            control.config_from_env({**env, 'CONTROL_TRANSITION_POWER_W': '-1'})
+
     def test_back_to_charge_cancels_guard(self):
         ex = self.charged(self.cfg())
         ex.submit(Command(Mode.AUTO, source='predbat', stop='charge'))
