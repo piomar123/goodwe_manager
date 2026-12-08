@@ -179,7 +179,7 @@ isn't frozen.
 | Exporting | `export` P | EMS 3 (Discharge PV), EMS power limit P | battery discharges at exactly P W; PV not curtailed, the rest is exported |
 | Freeze charging | `freeze_charge` | EMS 1 (Auto), on-grid minimum SoC raised to the current SoC | no discharge; surplus PV still charges |
 | Hold charging | `freeze_charge` with `target_soc` below the SoC | as `auto` until the SoC is down to the target, then as Freeze charging | discharges to the target, then holds it |
-| Freeze exporting | `freeze_export` | EMS 1 (Auto), charge current 0 | no charging; surplus exported, battery covers the deficit |
+| Freeze exporting | `freeze_export` | EMS 1 (Auto), charge current 0, on-grid min SoC = reserve (never above the SoC) | no charging; surplus exported, battery covers the deficit down to the reserve |
 | (manual only, experimental) | `ems_standby` | EMS 8 (Battery Standby), normal limits | not measured yet: the protocol map says battery power 0, no meter loop |
 | (manual only) | `standby` | EMS 1 (Auto), charge current 0 and on-grid minimum SoC raised to the current SoC | battery idle: PV covers the house, the rest is exported, the shortfall comes from the grid. For resting the battery (measuring module voltages, before disconnecting it); off-grid it falls back to `auto` like every mode. With `target_soc`: charge 0 A blocks the inverter's own top-up, so the executor tops up with `charge` (`power_w`, default 1000 W) from 2 points below the target back to it |
 
