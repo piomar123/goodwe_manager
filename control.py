@@ -21,10 +21,13 @@ class Mode(str, Enum):
     EXPORT = 'export'
     FREEZE_CHARGE = 'freeze_charge'
     FREEZE_EXPORT = 'freeze_export'
+    STANDBY = 'standby'  # both freezes: no charging and no discharge
+    EMS_STANDBY = 'ems_standby'  # experimental: the inverter's Battery Standby EMS mode
 
 
 EMS_AUTO = 1
 EMS_DISCHARGE_PV = 3
+EMS_BATTERY_STANDBY = 8
 EMS_CHARGE_BATTERY = 11
 
 # The five settings every mode fully specifies, and the ones only reported.
@@ -35,10 +38,16 @@ MODE_SETTINGS = ('ems_mode', 'ems_power_limit', 'battery_charge_current', 'batte
 REPORTED_SETTINGS = MODE_SETTINGS + ('soc_upper_limit', 'work_mode')
 
 POWERED_MODES = (Mode.CHARGE, Mode.EXPORT)
+FLOOR_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # the minimum SoC follows the SoC
+TARGET_ONLY_MODES = (Mode.FREEZE_CHARGE, Mode.STANDBY)  # take target_soc without power_w
+STANDBY_TOP_UP_W = 1000  # standby top-up power when the command gives none
+STANDBY_TOP_UP_HYSTERESIS = 2  # standby tops up once the SoC is this far below its target
+# Transition guard intermediate states: (ems_mode, ems_power_limit)
+TRANSITION_VIA = ('charge', 'ems_standby', 'export')
 STOP_DOMAINS = {'charge': (Mode.CHARGE, Mode.FREEZE_CHARGE), 'export': (Mode.EXPORT, Mode.FREEZE_EXPORT)}
 MIN_POWER_W = 100
 MAX_EXPIRY = timedelta(minutes=60)
-OVERRIDE_MIN = timedelta(minutes=15)
+OVERRIDE_MIN = timedelta(minutes=1)
 OVERRIDE_MAX = timedelta(hours=12)
 MAX_INVERTER_CURRENT_A = 25.0
 
@@ -84,12 +93,12 @@ def parse_command(payload, now: datetime) -> Command:
         raise CommandError(f"unknown mode: {data.get('mode')!r}") from None
 
     power = target = None
-    if mode in POWERED_MODES:
+    if mode in POWERED_MODES or (mode is Mode.STANDBY and data.get('power_w') is not None):
         power = _number(data.get('power_w'), 'power_w')
         if power <= 0:
             raise CommandError(f'{mode.value} needs a positive power_w')
         power = int(power)
-    if (mode in POWERED_MODES or mode is Mode.FREEZE_CHARGE) and data.get('target_soc') is not None:
+    if mode in POWERED_MODES + TARGET_ONLY_MODES and data.get('target_soc') is not None:
         target = _number(data['target_soc'], 'target_soc')
         if not 0 <= target <= 100:
             raise CommandError('target_soc must be 0-100')
@@ -132,7 +141,7 @@ def make_override(mode: str, power_w, target_soc, duration_min, now: datetime) -
     except (TypeError, ValueError):
         raise CommandError('duration must be whole minutes') from None
     if not OVERRIDE_MIN <= duration <= OVERRIDE_MAX:
-        raise CommandError('duration must be 15 min - 12 h')
+        raise CommandError('duration must be 1 min - 12 h')
     fields: dict = {'mode': mode, 'source': 'dashboard', 'ttl_s': 1}
     if power_w not in (None, ''):
         fields['power_w'] = float(power_w)
@@ -168,8 +177,16 @@ class ControlConfig:
     charge_current_a: float
     discharge_current_a: float
     min_soc: int  # normal battery_discharge_depth, restored whenever not frozen
-    max_battery_w: int = 3600
     max_writes_per_day: int = 300
+    max_charge_w: int = 3600  # charge setpoint ceiling
+    max_export_w: int = 3600  # export setpoint ceiling (may be lower, e.g. grid operator's limit)
+    # Experimental, leaving charge for a non-charging mode: hold an intermediate
+    # state this long with the final minimum SoC (+ offset) already written.
+    transition_guard_s: int = 0  # 0 = off
+    transition_via: str = 'charge'  # one of TRANSITION_VIA
+    transition_floor_offset: int = 0
+    transition_power_w: int = 0  # setpoint held via charge/export; 0 = MIN_POWER_W
+    transition_floor: str = 'early'  # 'early': final minimum SoC during the guard; 'late': only with Auto
 
 
 def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
@@ -195,9 +212,22 @@ def config_from_env(env: Mapping[str, str]) -> Optional[ControlConfig]:
     if not 0 <= min_soc <= 100:
         raise ValueError('CONTROL_MIN_SOC must be 0-100')
 
+    both = int(env.get('CONTROL_MAX_BATTERY_W') or 3600)  # older single cap, the default for both
+    guard_s = int(env.get('CONTROL_TRANSITION_GUARD_S') or 0)
+    via = (env.get('CONTROL_TRANSITION_VIA') or 'charge').strip().lower()
+    offset = int(env.get('CONTROL_TRANSITION_FLOOR_OFFSET') or 0)
+    guard_power = int(env.get('CONTROL_TRANSITION_POWER_W') or 0)
+    floor = (env.get('CONTROL_TRANSITION_FLOOR') or 'early').strip().lower()
+    if (guard_s < 0 or via not in TRANSITION_VIA or not 0 <= offset <= 100 or guard_power < 0
+            or floor not in ('early', 'late')):
+        raise ValueError(f'CONTROL_TRANSITION_GUARD_S >= 0, CONTROL_TRANSITION_VIA one of {TRANSITION_VIA}, '
+                         'CONTROL_TRANSITION_FLOOR_OFFSET 0-100, CONTROL_TRANSITION_POWER_W >= 0, '
+                         'CONTROL_TRANSITION_FLOOR early or late')
     return ControlConfig(mode, current('CONTROL_CHARGE_CURRENT_A'), current('CONTROL_DISCHARGE_CURRENT_A'), min_soc,
-                         int(env.get('CONTROL_MAX_BATTERY_W') or 3600),
-                         int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300))
+                         int(env.get('CONTROL_MAX_WRITES_PER_DAY') or 300),
+                         int(env.get('CONTROL_MAX_CHARGE_W') or both),
+                         int(env.get('CONTROL_MAX_EXPORT_W') or both),
+                         guard_s, via, offset, guard_power, floor)
 
 
 def _float_or_none(value) -> Optional[float]:
@@ -290,6 +320,7 @@ class Executor:
         self._soc_window: deque = deque()  # (time, soc) of the last TARGET_DEBOUNCE
         self._floor: Optional[int] = None
         self._min_soc_hold = False
+        self._guard_until: Optional[datetime] = None
 
     # --- inputs ---------------------------------------------------------
     def submit(self, cmd: Command) -> None:
@@ -371,25 +402,49 @@ class Executor:
         while len(self._soc_window) > MIN_FLOOR_SAMPLES and now - self._soc_window[0][0] > TARGET_DEBOUNCE:
             self._soc_window.popleft()
         active, reason = self._active(now)  # always: keeps expiry running off-grid too
-        if self._update_off_grid(sample.off_grid, now):
+        off_grid = self._update_off_grid(sample.off_grid, now)
+        if off_grid:
             # Backup side depends on the battery: never keep a current at 0.
             active, mode, reason = None, Mode.AUTO, 'off-grid'
         else:
             mode, reason = self._targets(active, sample, now, reason)
             mode, reason = self._apply_reserve(mode, sample, now, reason)
-        if mode is Mode.FREEZE_CHARGE and self._floor is None and len(self._soc_window) < MIN_FLOOR_SAMPLES:
+        if mode in FLOOR_MODES and self._floor is None and len(self._soc_window) < MIN_FLOOR_SAMPLES:
             # A guessed floor above the real SoC would make the inverter's DoD
-            # Holding charge from the grid.
-            mode, reason = Mode.AUTO, 'waiting for SoC'
+            # Holding charge from the grid. Standby still blocks charging.
+            mode, reason = (Mode.FREEZE_EXPORT if mode is Mode.STANDBY else Mode.AUTO), 'waiting for SoC'
         self._update_floor(mode)
-        power = self._clamp(active.power_w if active is not None and mode in POWERED_MODES else None, mode, sample)
+        power = None
+        if active is not None and mode in POWERED_MODES:
+            power = active.power_w if active.mode in POWERED_MODES else (active.power_w or STANDBY_TOP_UP_W)
+        power = self._clamp(power, mode, sample)
         self._bms_limits_w = tuple(None if not (a and sample.battery_v and a > 0 and sample.battery_v > 0)
                                    else int(a * sample.battery_v)
                                    for a in (sample.bms_charge_limit_a, sample.bms_discharge_limit_a))
+        settings = self._settings(mode, power)
+        if off_grid or mode in POWERED_MODES:
+            self._guard_until = None
+        elif self._effective is Mode.CHARGE and self._config.transition_guard_s > 0:
+            self._guard_until = now + timedelta(seconds=self._config.transition_guard_s)
+        if self._guard_until is not None and now >= self._guard_until:
+            self._guard_until = None
+        if self._guard_until is not None:
+            settings = self._guarded(mode, settings)
         if mode is not self._effective or self._since is None:
             self._since = now
         self._effective, self._reason, self._power_applied = mode, reason, power
-        return self._settings(mode, power)
+        return settings
+
+    def _guarded(self, mode: Mode, settings: dict) -> dict:
+        held = self._config.transition_power_w or MIN_POWER_W
+        ems, limit = {'charge': (EMS_CHARGE_BATTERY, held), 'ems_standby': (EMS_BATTERY_STANDBY, 0),
+                      'export': (EMS_DISCHARGE_PV, held)}[self._config.transition_via]
+        depth = settings['battery_discharge_depth']
+        if self._config.transition_floor == 'late':
+            depth = self._config.min_soc  # what charge mode had written
+        elif mode in FLOOR_MODES and depth is not None:
+            depth = min(100, depth + self._config.transition_floor_offset)
+        return {**settings, 'ems_mode': ems, 'ems_power_limit': limit, 'battery_discharge_depth': depth}
 
     def _steady_soc(self) -> float:
         """Lowest SoC of the last TARGET_DEBOUNCE (last known if none): a
@@ -400,10 +455,15 @@ class Executor:
 
     def _update_floor(self, mode: Mode) -> None:
         min_soc, soc = self._config.min_soc, self._last_soc
-        if mode is Mode.FREEZE_CHARGE:
+        if mode in FLOOR_MODES:
             whole = int(self._steady_soc())
             if self._floor is None:
                 self._floor = max(min_soc, whole)
+                if (self._effective is Mode.CHARGE and self._config.transition_guard_s > 0
+                        and soc is not None):
+                    # Just charged, so a rise is real: a floor below the SoC lets Auto
+                    # discharge right away, which it starts with an overshoot.
+                    self._floor = max(self._floor, int(soc))
             elif whole >= self._floor + FLOOR_STEP:
                 self._floor = whole  # keep surplus PV charge; never lowered
             self._min_soc_hold = False
@@ -436,6 +496,8 @@ class Executor:
         self._charge_latched = self._export_latched = self._hold_latched = False
         self._charge_deb, self._export_deb, self._hold_deb = _Debounce(), _Debounce(), _Debounce()
         self._charge_release_deb = _Debounce()
+        self._top_up_latched = False
+        self._top_up_deb, self._top_up_release_deb = _Debounce(), _Debounce()
         self._fresh = True  # first SoC sample of a new command skips the debounce
 
     def _active(self, now: datetime):
@@ -459,8 +521,25 @@ class Executor:
         soc, target, fresh = sample.soc, active.target_soc, self._fresh
         if soc is not None:
             self._fresh = False
-        if target is None or soc is None and not (self._charge_latched or self._export_latched or self._hold_latched):
+        if target is None or soc is None and not (self._charge_latched or self._export_latched or self._hold_latched
+                                                  or self._top_up_latched):
             return active.mode, reason
+        if active.mode is Mode.STANDBY:
+            # 0 A also blocks the inverter's own top-up (DoD holding), so the
+            # executor tops up itself: charge mode from 2 points below the
+            # target until the target is reached, then standby again.
+            if self._top_up_latched:
+                if soc is not None and ((fresh and soc >= target) or self._top_up_release_deb.update(soc >= target, now)):
+                    self._top_up_latched = False
+                    self._top_up_release_deb.reset()
+                    self._top_up_deb.reset()
+                    return Mode.STANDBY, 'target_soc reached'
+                return Mode.CHARGE, 'standby top-up'
+            low = soc <= target - STANDBY_TOP_UP_HYSTERESIS
+            if (fresh and low) or self._top_up_deb.update(low, now):
+                self._top_up_latched = True
+                return Mode.CHARGE, 'standby top-up'
+            return Mode.STANDBY, reason
         if active.mode is Mode.FREEZE_CHARGE:
             # Predbat "Hold charging": the battery may discharge down to the
             # target, then is frozen there. At or below it on arrival (FrzChrg
@@ -517,7 +596,8 @@ class Executor:
         # Only the fixed config maximum: the inverter enforces the live BMS
         # limit itself, and following it made the setpoint track voltage
         # jitter (a write every second while the BMS tapers).
-        clamped = max(MIN_POWER_W, min(power, self._config.max_battery_w))
+        cap = self._config.max_charge_w if mode is Mode.CHARGE else self._config.max_export_w
+        clamped = max(MIN_POWER_W, min(power, cap))
         self._clamped = clamped != power
         return clamped
 
@@ -529,6 +609,8 @@ class Executor:
             Mode.EXPORT: (EMS_DISCHARGE_PV, power, c, m),
             Mode.FREEZE_CHARGE: (EMS_AUTO, 0, c, self._floor),
             Mode.FREEZE_EXPORT: (EMS_AUTO, 0, 0, m),
+            Mode.STANDBY: (EMS_AUTO, 0, 0, self._floor),
+            Mode.EMS_STANDBY: (EMS_BATTERY_STANDBY, 0, c, m),
         }[mode]
         return {'ems_mode': ems, 'ems_power_limit': limit, 'battery_charge_current': charge_a,
                 'battery_discharge_current': d, 'battery_discharge_depth': depth}
@@ -558,6 +640,7 @@ class Executor:
             'bms_charge_limit_w': self._bms_limits_w[0],
             'bms_discharge_limit_w': self._bms_limits_w[1],
             'freeze_floor': self._floor,
+            'transition_guard': self._guard_until is not None,
         }
 
 

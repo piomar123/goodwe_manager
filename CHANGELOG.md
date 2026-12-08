@@ -8,6 +8,16 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- Control: new `standby` mode (no charging, no discharge; dashboard override
+  or a manual command; with `target_soc` it tops up with charge mode from 2
+  points below the target) and separate setpoint ceilings `CONTROL_MAX_CHARGE_W`
+  / `CONTROL_MAX_EXPORT_W`. `CONTROL_MAX_BATTERY_W` still works and is the
+  default for both, so existing `.env` files need no change.
+- Control, experimental and off by default: transition guard for leaving
+  charge (`CONTROL_TRANSITION_GUARD_S`, `_VIA`, `_FLOOR_OFFSET`, `_POWER_W`,
+  `_FLOOR`), to find a
+  switch without Auto's few-second discharge overshoot.
+
 - Settlement and savings stats: `/stats` shows hourly-netted import/export
   (kWh, zl), the deposit credit, and savings vs no PV/battery per day, month
   and year, with a payback chart. New optional `.env` keys

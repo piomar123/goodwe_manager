@@ -101,9 +101,15 @@ class MakeOverrideTest(unittest.TestCase):
         self.assertEqual((cmd.power_w, cmd.target_soc), (None, None))
 
     def test_duration_bounds(self):
-        for bad in ('14', '721', 'x'):
+        for bad in ('0', '-5', '721', 'x'):
             with self.subTest(bad), self.assertRaises(CommandError):
                 control.make_override('auto', '', '', bad, NOW)
+
+    def test_duration_down_to_one_minute(self):
+        for ok, minutes in (('1', 1), ('720', 720)):
+            with self.subTest(ok):
+                cmd = control.make_override('standby', '', '', ok, NOW)
+                self.assertEqual(cmd.expires_at, NOW + timedelta(minutes=minutes))
 
     def test_charge_needs_power(self):
         with self.assertRaises(CommandError):
@@ -118,13 +124,13 @@ class ConfigFromEnvTest(unittest.TestCase):
     def test_on_with_currents(self):
         cfg = control.config_from_env({'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19',
                                        'CONTROL_DISCHARGE_CURRENT_A': '18.5', 'CONTROL_MIN_SOC': '14'})
-        self.assertEqual(cfg, control.ControlConfig('on', 19.0, 18.5, 14, 3600, 300))
+        self.assertEqual(cfg, control.ControlConfig('on', 19.0, 18.5, 14, 300, 3600, 3600))
 
     def test_overrides(self):
         cfg = control.config_from_env({'CONTROL_MODE': 'shadow', 'CONTROL_CHARGE_CURRENT_A': '19',
                                        'CONTROL_DISCHARGE_CURRENT_A': '19', 'CONTROL_MIN_SOC': '10',
                                        'CONTROL_MAX_BATTERY_W': '3000', 'CONTROL_MAX_WRITES_PER_DAY': '100'})
-        self.assertEqual((cfg.min_soc, cfg.max_battery_w, cfg.max_writes_per_day), (10, 3000, 100))
+        self.assertEqual((cfg.min_soc, cfg.max_charge_w, cfg.max_export_w, cfg.max_writes_per_day), (10, 3000, 3000, 100))
 
     def test_invalid(self):
         ok = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
@@ -165,7 +171,7 @@ class SampleTest(unittest.TestCase):
                 self.assertEqual(control.Sample.from_runtime(data).off_grid, expected)
 
 
-CFG = control.ControlConfig('on', 19.0, 18.5, 14, 3400, 300)
+CFG = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400)
 S = control.Sample
 
 
@@ -700,3 +706,320 @@ class ComputeWarningsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExecutorStandbyTest(unittest.TestCase):
+    """standby = both freezes at once: no charging (charge current 0) and no
+    discharge (on-grid minimum SoC at the current SoC). For resting the
+    battery, e.g. before measuring module voltages."""
+
+    def standby(self, soc=None):
+        ex = control.Executor(CFG)
+        if soc is not None:
+            warm(ex, soc)
+        ex.submit(Command(Mode.STANDBY, expires_at=at(3600)))
+        return ex
+
+    def test_parse(self):
+        cmd = control.parse_command(cmd_json(mode='standby', ttl_s=600), NOW)
+        self.assertEqual((cmd.mode, cmd.power_w, cmd.target_soc), (Mode.STANDBY, None, None))
+
+    def test_parse_takes_target_and_top_up_power(self):
+        cmd = control.parse_command(cmd_json(mode='standby', power_w=500, target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.power_w, cmd.target_soc), (500, 50))
+
+    def test_parse_power_optional(self):
+        cmd = control.parse_command(cmd_json(mode='standby', target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.power_w, cmd.target_soc), (None, 50))
+
+    def test_blocks_charge_and_discharge(self):
+        ex = self.standby(55.7)
+        self.assertEqual(ex.tick(S(55.7), NOW), {'ems_mode': 1, 'ems_power_limit': 0, 'battery_charge_current': 0,
+                                                  'battery_discharge_current': 18.5, 'battery_discharge_depth': 55})
+        self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'standby')
+
+    def test_floor_never_drops_below_min_soc(self):
+        ex = self.standby(8)
+        self.assertEqual(ex.tick(S(8), NOW)['battery_discharge_depth'], 14)
+
+    def test_waits_for_soc_without_charging(self):
+        # No floor yet: block charging only rather than guess a floor.
+        ex = self.standby()
+        settings = ex.tick(S(55), NOW)
+        self.assertEqual((settings['battery_charge_current'], settings['battery_discharge_depth']), (0, 14))
+        self.assertEqual(ex.snapshot(NOW)['reason'], 'waiting for SoC')
+
+    def test_off_grid_restores_auto(self):
+        ex = self.standby(50)
+        self.assertEqual(ex.tick(S(50, off_grid=True), NOW), AUTO_SETTINGS)
+
+    def test_stop_requests_do_not_clear_it(self):
+        ex = self.standby(50)
+        for domain in ('charge', 'export'):
+            ex.submit(Command(Mode.AUTO, source='predbat', stop=domain))
+        self.assertEqual(ex.tick(S(50), NOW)['battery_charge_current'], 0)
+
+    def test_dashboard_override(self):
+        cmd = control.make_override('standby', '', '', 120, NOW)
+        self.assertEqual((cmd.mode, cmd.expires_at), (Mode.STANDBY, NOW + timedelta(hours=2)))
+
+
+class ExecutorSplitCapsTest(unittest.TestCase):
+    """Charge and export power are capped separately (a larger battery may
+    charge faster than the grid operator allows it to export)."""
+
+    def test_charge_and_export_caps(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, max_charge_w=7200, max_export_w=3600)
+        cases = [(charge(8000), 7200), (charge(5000), 5000),
+                 (Command(Mode.EXPORT, 5000, None, 'p', at(600)), 3600),
+                 (Command(Mode.EXPORT, 3000, None, 'p', at(600)), 3000)]
+        for cmd, expected in cases:
+            with self.subTest(cmd):
+                ex = control.Executor(cfg)
+                ex.submit(cmd)
+                self.assertEqual(ex.tick(S(50), NOW)['ems_power_limit'], expected)
+                self.assertEqual(ex.snapshot(NOW)['power_clamped'], expected != cmd.power_w)
+
+    def test_env_split_caps(self):
+        base = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
+                'CONTROL_MIN_SOC': '10'}
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_CHARGE_W': '7200', 'CONTROL_MAX_EXPORT_W': '3600'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (7200, 3600))
+
+    def test_env_old_single_cap_sets_both(self):
+        base = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
+                'CONTROL_MIN_SOC': '10'}
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_BATTERY_W': '3000'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (3000, 3000))
+        cfg = control.config_from_env({**base, 'CONTROL_MAX_BATTERY_W': '3000', 'CONTROL_MAX_CHARGE_W': '7200'})
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (7200, 3000))
+        cfg = control.config_from_env(base)
+        self.assertEqual((cfg.max_charge_w, cfg.max_export_w), (3600, 3600))
+
+
+class ExecutorStandbyTargetTest(unittest.TestCase):
+    """standby with target_soc: 0 A keeps the inverter's own DoD holding from
+    topping up, so the executor tops up itself with charge mode once the SoC
+    is 2 points below the target, back to standby once it reaches it."""
+
+    def standby(self, soc, target=80, power=None):
+        ex = control.Executor(CFG)
+        warm(ex, soc)
+        ex.submit(Command(Mode.STANDBY, power, target, 'manual', at(3600)))
+        return ex
+
+    def test_at_or_above_target_is_plain_standby(self):
+        for soc in (80, 79, 90):
+            with self.subTest(soc):
+                ex = self.standby(soc)
+                settings = ex.tick(S(soc), NOW)
+                self.assertEqual((settings['ems_mode'], settings['battery_charge_current']), (1, 0))
+                self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'standby')
+
+    def test_tops_up_two_below_target(self):
+        ex = self.standby(78)
+        settings = ex.tick(S(78), NOW)  # first sample of a new command skips the debounce
+        self.assertEqual((settings['ems_mode'], settings['ems_power_limit'], settings['battery_charge_current'],
+                          settings['battery_discharge_depth']), (11, 1000, 19.0, 14))
+        snap = ex.snapshot(NOW)
+        self.assertEqual((snap['effective_mode'], snap['reason']), ('charge', 'standby top-up'))
+
+    def test_top_up_power_from_command_capped_by_charge_max(self):
+        self.assertEqual(self.standby(70, power=2500).tick(S(70), NOW)['ems_power_limit'], 2500)
+        self.assertEqual(self.standby(70, power=9000).tick(S(70), NOW)['ems_power_limit'], 3400)
+
+    def test_drift_starts_top_up_after_debounce(self):
+        ex = self.standby(80)
+        ex.tick(S(80), at(0))
+        self.assertEqual(ex.tick(S(78), at(10))['ems_mode'], 1)
+        self.assertEqual(ex.tick(S(78), at(39))['ems_mode'], 1)
+        self.assertEqual(ex.tick(S(78), at(40))['ems_mode'], 11)
+
+    def test_one_point_flicker_does_not_top_up(self):
+        ex = self.standby(80)
+        for t in range(0, 300, 10):
+            self.assertEqual(ex.tick(S(79 if t % 20 else 80), at(t))['ems_mode'], 1)
+
+    def test_top_up_ends_at_target_then_stays_standby(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(80), at(100))['ems_mode'], 11)  # debounce starts
+        settings = ex.tick(S(80), at(130))
+        self.assertEqual((settings['ems_mode'], settings['battery_charge_current']), (1, 0))
+        snap = ex.snapshot(at(130))
+        self.assertEqual((snap['effective_mode'], snap['reason']), ('standby', 'target_soc reached'))
+        self.assertEqual(ex.tick(S(79), at(200))['ems_mode'], 1)
+
+    def test_top_up_keeps_charging_on_missing_soc(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(None), at(10))['ems_mode'], 11)
+
+    def test_off_grid_restores_auto(self):
+        ex = self.standby(78)
+        ex.tick(S(78), at(0))
+        self.assertEqual(ex.tick(S(78, off_grid=True), at(10)), AUTO_SETTINGS)
+
+    def test_dashboard_override_with_target(self):
+        cmd = control.make_override('standby', '', '75', 60, NOW)
+        self.assertEqual((cmd.mode, cmd.target_soc, cmd.power_w), (Mode.STANDBY, 75, None))
+
+
+class ExecutorEmsStandbyTest(unittest.TestCase):
+    """ems_standby: experimental, the inverter's own Battery Standby EMS mode
+    (8: battery power 0, no meter loop) with the normal limits, to measure
+    how it treats PV and the house load and whether leaving it overshoots."""
+
+    def test_settings(self):
+        ex = control.Executor(CFG)
+        ex.submit(Command(Mode.EMS_STANDBY, expires_at=at(600)))
+        self.assertEqual(ex.tick(S(50), NOW), {'ems_mode': 8, 'ems_power_limit': 0, 'battery_charge_current': 19.0,
+                                                'battery_discharge_current': 18.5, 'battery_discharge_depth': 14})
+        self.assertEqual(ex.snapshot(NOW)['effective_mode'], 'ems_standby')
+
+    def test_parse_ignores_power_and_target(self):
+        cmd = control.parse_command(cmd_json(mode='ems_standby', power_w=500, target_soc=50, ttl_s=60), NOW)
+        self.assertEqual((cmd.mode, cmd.power_w, cmd.target_soc), (Mode.EMS_STANDBY, None, None))
+
+    def test_off_grid_restores_auto(self):
+        ex = control.Executor(CFG)
+        ex.submit(Command(Mode.EMS_STANDBY, expires_at=at(600)))
+        self.assertEqual(ex.tick(S(50, off_grid=True), NOW), AUTO_SETTINGS)
+
+
+class ExecutorTransitionGuardTest(unittest.TestCase):
+    """Leaving charge for a non-charging mode, Auto's meter loop overshoots
+    for a few seconds (1-3.5 kW discharge, export) before the minimum SoC
+    applies. The guard holds an intermediate state for a few seconds first,
+    with the final minimum SoC already written, to find a switch without it."""
+
+    def cfg(self, guard_s=15, via='charge', offset=0):
+        return control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, guard_s, via, offset)
+
+    def charged(self, cfg, target=80, soc=79):
+        ex = control.Executor(cfg)
+        warm(ex, soc)
+        ex.submit(charge(3000, target))
+        ex.tick(S(soc), at(0))
+        return ex
+
+    def test_off_by_default(self):
+        ex = control.Executor(CFG)
+        warm(ex, 79)
+        ex.submit(charge(3000, 80))
+        ex.tick(S(79), at(0))
+        self.assertEqual(ex.tick(S(80), at(1))['ems_mode'], 11)
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 79))  # lowest SoC of the last 30 s
+
+    def test_floor_is_current_soc_when_guarded(self):
+        # SoC rose to 80 while charging; a floor of 79 would let Auto discharge (and overshoot) at once
+        ex = self.charged(self.cfg())
+        ex.tick(S(80), at(1))
+        self.assertEqual(ex.tick(S(80), at(31))['battery_discharge_depth'], 80)
+        self.assertEqual(ex.tick(S(80), at(46))['battery_discharge_depth'], 80)
+
+    def test_via_charge_holds_charge_mode_at_100w_with_floor_written(self):
+        ex = self.charged(self.cfg())
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))  # target reached -> freeze_charge
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 80))
+        self.assertEqual(ex.snapshot(at(31))['effective_mode'], 'freeze_charge')
+        self.assertTrue(ex.snapshot(at(31))['transition_guard'])
+        self.assertEqual(ex.tick(S(80), at(45))['ems_mode'], 11)
+        s = ex.tick(S(80), at(46))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (1, 0, 80))
+        self.assertFalse(ex.snapshot(at(46))['transition_guard'])
+
+    def test_floor_offset_only_during_guard(self):
+        ex = self.charged(self.cfg(offset=5))
+        ex.tick(S(80), at(1))
+        self.assertEqual(ex.tick(S(80), at(31))['battery_discharge_depth'], 85)
+        self.assertEqual(ex.tick(S(80), at(46))['battery_discharge_depth'], 80)
+
+    def test_floor_offset_capped_at_100(self):
+        ex = self.charged(self.cfg(offset=5), target=100, soc=99)
+        ex.tick(S(100), at(1))
+        self.assertEqual(ex.tick(S(100), at(31))['battery_discharge_depth'], 100)  # floor 99 + 5
+
+    def test_via_ems_standby(self):
+        ex = self.charged(self.cfg(via='ems_standby'))
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (8, 0, 80))
+
+    def test_via_export(self):
+        ex = self.charged(self.cfg(via='export'))
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (3, 100, 80))
+
+    def test_charge_to_auto_guarded_too(self):
+        ex = self.charged(self.cfg())
+        ex.submit(Command(Mode.AUTO, source='predbat', stop='charge'))
+        s = ex.tick(S(79), at(5))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 14))
+        self.assertEqual(ex.tick(S(79), at(20))['ems_mode'], 1)
+
+    def test_off_grid_cancels_guard(self):
+        ex = self.charged(self.cfg())
+        ex.tick(S(80), at(1))
+        ex.tick(S(80), at(31))
+        self.assertEqual(ex.tick(S(80, off_grid=True), at(33)), AUTO_SETTINGS)
+
+    def test_guard_power_configurable(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, 15, 'charge', 0, 1000)
+        ex = self.charged(cfg)
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 1000, 80))
+
+    def test_late_floor_keeps_charge_floor_until_auto(self):
+        cfg = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, 15, 'charge', 0, 0, 'late')
+        ex = self.charged(cfg)
+        ex.tick(S(80), at(1))
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 14))
+        s = ex.tick(S(80), at(46))
+        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 80))
+
+    def test_guard_power_and_floor_from_env(self):
+        env = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '18.5',
+               'CONTROL_MIN_SOC': '10', 'CONTROL_TRANSITION_GUARD_S': '20',
+               'CONTROL_TRANSITION_POWER_W': '1000', 'CONTROL_TRANSITION_FLOOR': 'late'}
+        cfg = control.config_from_env(env)
+        self.assertEqual((cfg.transition_power_w, cfg.transition_floor), (1000, 'late'))
+        cfg = control.config_from_env({**env, 'CONTROL_TRANSITION_POWER_W': '', 'CONTROL_TRANSITION_FLOOR': ''})
+        self.assertEqual((cfg.transition_power_w, cfg.transition_floor), (0, 'early'))
+        with self.assertRaises(ValueError):
+            control.config_from_env({**env, 'CONTROL_TRANSITION_FLOOR': 'never'})
+        with self.assertRaises(ValueError):
+            control.config_from_env({**env, 'CONTROL_TRANSITION_POWER_W': '-1'})
+
+    def test_back_to_charge_cancels_guard(self):
+        ex = self.charged(self.cfg())
+        ex.submit(Command(Mode.AUTO, source='predbat', stop='charge'))
+        ex.tick(S(79), at(5))
+        ex.submit(charge(2000, 90))
+        s = ex.tick(S(79), at(6))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit']), (11, 2000))
+        self.assertFalse(ex.snapshot(at(6))['transition_guard'])
+
+    def test_not_after_other_modes(self):
+        ex = control.Executor(self.cfg())
+        warm(ex, 50)
+        ex.submit(Command(Mode.EXPORT, 2000, None, 'p', at(600)))
+        ex.tick(S(50), at(0))
+        ex.submit(Command(Mode.FREEZE_CHARGE, None, None, 'p', at(600)))
+        self.assertEqual(ex.tick(S(50), at(1))['ems_mode'], 1)
+
+    def test_env(self):
+        base = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '19',
+                'CONTROL_MIN_SOC': '10'}
+        cfg = control.config_from_env(base)
+        self.assertEqual((cfg.transition_guard_s, cfg.transition_via, cfg.transition_floor_offset), (0, 'charge', 0))
+        cfg = control.config_from_env({**base, 'CONTROL_TRANSITION_GUARD_S': '20', 'CONTROL_TRANSITION_VIA': 'export',
+                                       'CONTROL_TRANSITION_FLOOR_OFFSET': '5'})
+        self.assertEqual((cfg.transition_guard_s, cfg.transition_via, cfg.transition_floor_offset), (20, 'export', 5))
+        with self.assertRaises(ValueError):
+            control.config_from_env({**base, 'CONTROL_TRANSITION_VIA': 'auto'})

@@ -127,11 +127,13 @@
               <option value="export">export</option>
               <option value="freeze_charge">freeze charge</option>
               <option value="freeze_export">freeze export</option>
+              <option value="standby">standby</option>
+              <option value="ems_standby">EMS battery standby (test)</option>
             </select>
           </div>
           <div class="col-12"><input class="form-control form-control-sm" name="power_w" type="number" min="100" placeholder="power W"></div>
           <div class="col-12"><input class="form-control form-control-sm" name="target_soc" type="number" min="0" max="100" placeholder="target %"></div>
-          <div class="col-12"><input class="form-control form-control-sm" name="duration_min" type="number" min="15" max="720" value="60" required> min</div>
+          <div class="col-12"><input class="form-control form-control-sm" name="duration_min" type="number" min="1" max="720" value="60" required> min</div>
           <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Override</button></div>
         </form>
         </details>
