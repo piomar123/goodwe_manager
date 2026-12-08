@@ -909,25 +909,33 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         ex.submit(charge(3000, 80))
         ex.tick(S(79), at(0))
         self.assertEqual(ex.tick(S(80), at(1))['ems_mode'], 11)
-        self.assertEqual(ex.tick(S(80), at(31))['ems_mode'], 1)
+        s = ex.tick(S(80), at(31))
+        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 79))  # lowest SoC of the last 30 s
+
+    def test_floor_is_current_soc_when_guarded(self):
+        # SoC rose to 80 while charging; a floor of 79 would let Auto discharge (and overshoot) at once
+        ex = self.charged(self.cfg())
+        ex.tick(S(80), at(1))
+        self.assertEqual(ex.tick(S(80), at(31))['battery_discharge_depth'], 80)
+        self.assertEqual(ex.tick(S(80), at(46))['battery_discharge_depth'], 80)
 
     def test_via_charge_holds_charge_mode_at_100w_with_floor_written(self):
         ex = self.charged(self.cfg())
         ex.tick(S(80), at(1))
         s = ex.tick(S(80), at(31))  # target reached -> freeze_charge
-        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 79))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 80))
         self.assertEqual(ex.snapshot(at(31))['effective_mode'], 'freeze_charge')
         self.assertTrue(ex.snapshot(at(31))['transition_guard'])
         self.assertEqual(ex.tick(S(80), at(45))['ems_mode'], 11)
         s = ex.tick(S(80), at(46))
-        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (1, 0, 79))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (1, 0, 80))
         self.assertFalse(ex.snapshot(at(46))['transition_guard'])
 
     def test_floor_offset_only_during_guard(self):
         ex = self.charged(self.cfg(offset=5))
         ex.tick(S(80), at(1))
-        self.assertEqual(ex.tick(S(80), at(31))['battery_discharge_depth'], 84)
-        self.assertEqual(ex.tick(S(80), at(46))['battery_discharge_depth'], 79)
+        self.assertEqual(ex.tick(S(80), at(31))['battery_discharge_depth'], 85)
+        self.assertEqual(ex.tick(S(80), at(46))['battery_discharge_depth'], 80)
 
     def test_floor_offset_capped_at_100(self):
         ex = self.charged(self.cfg(offset=5), target=100, soc=99)
@@ -938,13 +946,13 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         ex = self.charged(self.cfg(via='ems_standby'))
         ex.tick(S(80), at(1))
         s = ex.tick(S(80), at(31))
-        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (8, 0, 79))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (8, 0, 80))
 
     def test_via_export(self):
         ex = self.charged(self.cfg(via='export'))
         ex.tick(S(80), at(1))
         s = ex.tick(S(80), at(31))
-        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (3, 100, 79))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (3, 100, 80))
 
     def test_charge_to_auto_guarded_too(self):
         ex = self.charged(self.cfg())
@@ -964,7 +972,7 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         ex = self.charged(cfg)
         ex.tick(S(80), at(1))
         s = ex.tick(S(80), at(31))
-        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 1000, 79))
+        self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 1000, 80))
 
     def test_late_floor_keeps_charge_floor_until_auto(self):
         cfg = control.ControlConfig('on', 19.0, 18.5, 14, 300, 3400, 3400, 15, 'charge', 0, 0, 'late')
@@ -973,7 +981,7 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         s = ex.tick(S(80), at(31))
         self.assertEqual((s['ems_mode'], s['ems_power_limit'], s['battery_discharge_depth']), (11, 100, 14))
         s = ex.tick(S(80), at(46))
-        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 79))
+        self.assertEqual((s['ems_mode'], s['battery_discharge_depth']), (1, 80))
 
     def test_guard_power_and_floor_from_env(self):
         env = {'CONTROL_MODE': 'on', 'CONTROL_CHARGE_CURRENT_A': '19', 'CONTROL_DISCHARGE_CURRENT_A': '18.5',

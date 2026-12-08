@@ -459,6 +459,11 @@ class Executor:
             whole = int(self._steady_soc())
             if self._floor is None:
                 self._floor = max(min_soc, whole)
+                if (self._effective is Mode.CHARGE and self._config.transition_guard_s > 0
+                        and soc is not None):
+                    # Just charged, so a rise is real: a floor below the SoC lets Auto
+                    # discharge right away, which it starts with an overshoot.
+                    self._floor = max(self._floor, int(soc))
             elif whole >= self._floor + FLOOR_STEP:
                 self._floor = whole  # keep surplus PV charge; never lowered
             self._min_soc_hold = False
