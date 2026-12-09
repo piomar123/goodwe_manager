@@ -56,7 +56,8 @@ sample, with **real JSON numbers** (unlike `telemetry`):
 - `module_voltages` / `module_temps` have one value per module, and
   `cell_mv` / `cell_temps` one per cell (cell n is in module n // 30). Cell
   temperatures come in 1 °C steps, with about 8 cells sharing each reading.
-- Ids are 0-based: cells 0-59, modules 0-1.
+- Ids in the `*_id` fields are 0-based (cells 0-59 and modules 0-1 for two
+  modules, 0-119 and 0-3 for four).
 - `modules` is derived from `cell_mv` / `cell_temps` (not stored in bms.db):
   one entry per complete 30-cell module, `module` and `cell_max` / `cell_min`
   1-based (cells numbered within the module, first one on ties),

@@ -280,13 +280,15 @@ class PollFailed(Exception):
 def module_stats(cell_mv: List[int], cell_temps: Optional[List[float]],
                  per_module: int = CELLS_PER_MODULE) -> List[dict]:
     """Per complete module: cell spread, highest/lowest cell (1-based within
-    the module, first index on ties) and the temperature range (None without
-    cell temperatures). A trailing incomplete module is left out."""
+    the module, first index on ties) and the temperature range (None unless
+    cell_temps covers every cell). A trailing incomplete module is left out."""
     stats = []
+    # Same rule as the dashboard: temperatures only when they cover every cell.
+    has_temps = bool(cell_temps) and len(cell_temps) >= len(cell_mv)
     for m in range(len(cell_mv) // per_module):
         lo, hi = m * per_module, (m + 1) * per_module
         cells = cell_mv[lo:hi]
-        temps = cell_temps[lo:hi] if cell_temps and len(cell_temps) >= hi else None
+        temps = cell_temps[lo:hi] if has_temps else None
         i_max, i_min = cells.index(max(cells)), cells.index(min(cells))
         stats.append({
             'module': m + 1,
