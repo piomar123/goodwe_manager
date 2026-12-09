@@ -14,7 +14,8 @@
 #bms-cells text, #bms-scale text { font-family: inherit; }
 @media (max-width: 576px) { .modgrid { margin-left: 34px; font-size: .72rem; } }
 
-.override-box { border: 1px solid #f0ad4e; background: rgba(240, 173, 78, .12); border-radius: .35rem; padding: .35rem .6rem; }
+/* display here, not d-flex: the [hidden] attribute must still win */
+.override-box { display: flex; border: 1px solid #f0ad4e; background: rgba(240, 173, 78, .12); border-radius: .35rem; padding: .35rem .6rem; }
 .override-box .ov-label { color: #f0ad4e; font-weight: 600; }
 .cmd-inactive { color: #6c757d; }
 .cmd-inactive .cmd-value { text-decoration: line-through; }

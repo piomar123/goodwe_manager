@@ -107,18 +107,21 @@
       <div class="col">
         <h4>Battery control <span id="control-shadow" class="badge bg-secondary" style="display: none">shadow</span></h4>
         <div>Mode: <b id="control-effective"></b> <span id="control-reason" class="text-muted"></span></div>
-        <div>Command: <span id="control-command"></span></div>
-        <div>Applied: <span id="control-applied" class="badge"></span> <span id="control-error" class="text-danger"></span></div>
-        <div>Reserve: <span id="control-reserve"></span></div>
-        <div id="control-warnings" class="text-warning"></div>
-        <div class="text-muted small">Settings: <span id="control-registers"></span> · writes today <span id="control-writes"></span></div>
-        <div class="mt-1">
-          <span id="control-override"></span>
-          <form id="control-override-clear" method="post" action="/control/override/clear" style="display: none">
-            <button class="btn btn-sm btn-outline-secondary" type="submit">Clear override</button>
+        <div id="control-override-box" class="override-box flex-wrap align-items-center gap-2 my-1" hidden>
+          <span><i class="bi bi-hand-index-thumb ov-label"></i> <span class="ov-label">Override:</span>
+            <span id="control-override"></span> <span id="control-override-rel" class="text-warning"></span></span>
+          <form id="control-override-clear" class="ms-auto" method="post" action="/control/override/clear">
+            <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear override</button>
           </form>
         </div>
-        <details class="mt-1">
+        <div id="control-command-line">Command: <span class="cmd-value"><span id="control-command"></span><span
+          id="control-command-until"></span></span> <span id="control-command-rel" class="text-muted"></span>
+          <small id="control-command-note"></small></div>
+        <div>Applied: <span id="control-applied" class="badge"></span> <span id="control-error" class="text-danger"></span>
+          · Reserve: <span id="control-reserve"></span></div>
+        <div id="control-warnings" class="text-warning"></div>
+        <div id="control-settings" class="settings-grid mt-2"></div>
+        <details class="mt-2">
           <summary class="text-muted small">Manual override</summary>
         <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/override">
           <div class="col-12">
@@ -134,7 +137,8 @@
           </div>
           <div class="col-12"><input class="form-control form-control-sm" name="power_w" type="number" min="100" placeholder="power W"></div>
           <div class="col-12"><input class="form-control form-control-sm" name="target_soc" type="number" min="0" max="100" placeholder="target %"></div>
-          <div class="col-12"><input class="form-control form-control-sm" name="duration_min" type="number" min="1" max="720" value="60" required> min</div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
+            min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
           <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Override</button></div>
         </form>
         </details>
@@ -176,39 +180,14 @@
     </div>
   </div>
 
+  <script src="/static/js/control-calc.js"></script>
+  <script src="/static/js/control-render.js"></script>
   <script>
     var eventTarget = document.getElementById('event-target');
     var ageBadge = document.getElementById('age-badge');
     var readBadge = document.getElementById('read-badge');
     var deliveryBadge = document.getElementById('delivery-badge');
     var eventSource = new EventSource('/listen');
-
-    function renderControl(c) {
-      const panel = document.getElementById('control-panel');
-      if (!c) { panel.style.display = 'none'; return; }
-      panel.style.display = '';
-      const text = (id, v) => { document.getElementById(id).textContent = v; };
-      text('control-effective', c.effective_mode);
-      text('control-reason', c.reason ? `(${c.reason})` : '');
-      document.getElementById('control-shadow').style.display = c.shadow ? '' : 'none';
-      const cmd = c.mode === 'auto' && !c.source ? 'none'
-        : `${c.mode}${c.power_w ? ' ' + c.power_w + ' W' : ''}${c.power_clamped ? ' (clamped to ' + c.power_applied_w + ' W)' : ''}` +
-          `${c.target_soc != null ? ' → ' + c.target_soc + '%' : ''} from ${c.source}` +
-          `${c.expires_at ? ' until ' + new Date(c.expires_at).toLocaleTimeString() : ''}`;
-      text('control-command', cmd);
-      const applied = document.getElementById('control-applied');
-      applied.textContent = c.applied ? 'yes' : 'no';
-      applied.className = 'badge ' + (c.applied ? 'bg-success' : 'bg-danger');
-      text('control-error', c.last_error || '');
-      text('control-reserve', c.reserve_soc != null ? c.reserve_soc + '%' : 'not set');
-      text('control-warnings', (c.warnings || []).map(w => '⚠ ' + w).join(' · '));
-      text('control-registers', Object.entries(c.registers || {}).map(([k, v]) => `${k}=${v}`).join(', '));
-      text('control-writes', c.writes_today);
-      text('control-override', c.override
-        ? `Override: ${c.override.mode}${c.override.power_w ? ' ' + c.override.power_w + ' W' : ''} until ${new Date(c.override.until).toLocaleTimeString()}`
-        : '');
-      document.getElementById('control-override-clear').style.display = c.override ? 'inline' : 'none';
-    }
 
     // Two independent lag sources, tracked separately:
     //  - readDurationSeconds: how long the inverter itself took to answer
