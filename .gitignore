@@ -180,6 +180,9 @@ cython_debug/
 /data.db
 /data.db-wal
 /data.db-shm
+/data_sample_1y.db
+/data_sample_1y.db-wal
+/data_sample_1y.db-shm
 /rce_prices.db
 /rce_prices.db-wal
 /rce_prices.db-shm
