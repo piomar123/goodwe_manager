@@ -82,14 +82,14 @@ As in the mockup:
 - Relative time: "in 2 h 40 min", "in 12 min", "in < 1 min"; refreshed by the existing ticking timer.
 - Settings: a compact grid of 4 pairs, in this order (wide: one row of 4 pairs; phone: 2 pairs per row):
   `EMS mode 11 Charge battery` / `EMS power 2000 W` | `Max SoC 100 %` / `Min SoC 10 %` |
-  `Charge current 19 A` / `Discharge current 19 A` | `Work mode 3 Eco`. Mapping from the register names:
+  `Charge current 19 A` / `Discharge current 19 A` | `Work mode 3 Eco` / `Writes today 417` (the last field).
+  Mapping from the register names:
   ems_mode, ems_power_limit (W), soc_upper_limit (%), battery_discharge_depth (%), battery_charge_current (A),
   battery_discharge_current (A), work_mode. EMS names from the goodwe library's EMSMode (1 Auto, 2 Charge PV,
   3 Discharge PV, 4 Import AC, 5 Export AC, 6 Conserve, 7 Off-grid, 8 Battery standby, 9 Buy power, 10 Sell power,
   11 Charge battery, 12 Discharge battery); work modes from OperationMode (0 General, 1 Off-grid, 2 Backup, 3 Eco,
   4 Peak shaving, 5 Self-use). Unknown values show the number only. Unknown register keys are appended as today
   (key=value), so nothing disappears if the executor adds a register.
-- "writes today N" moves to the Applied/Reserve line, muted.
 - Manual override form: duration in an input group with a "min" addon.
 - Label/format helpers that are pure (relative time, register labels) get node tests, in a new
   `static/js/control-calc.js` following the bms-cells-calc pattern.
