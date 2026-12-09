@@ -1,6 +1,6 @@
-// Pure calculation functions for the live power-flow diagram (see the
-// mockups under docs/superpowers/mockups/ for the visual design this was
-// ported from). No DOM access here on purpose - this file is loaded both
+// Pure calculation functions for the live power-flow diagram (the visual
+// design was ported from the HTML mockups of PR #15, since removed from the
+// tree). No DOM access here on purpose - this file is loaded both
 // in the browser (as a plain <script>, exposing window.DiagramCalc) and
 // under Node for `node --test tests/js`, so it stays testable without
 // adding any build tooling or npm dependency to the project.
@@ -232,11 +232,11 @@
   // Backup - without an offset between the two exit points, they draw on
   // exactly the same pixels, making an inverter-fed Backup visually
   // indistinguishable from a grid-bypassed one (confirmed against a real
-  // Pi sample, 2026-09-13 19:57:52: grid_mode Fault/work_mode Off-Grid,
+  // Pi sample during a grid fault: grid_mode Fault/work_mode Off-Grid,
   // load 725W, backup 726W, battery discharging 700W - the diagram drew
   // Backup's flow as if it came from Junction even though grid_mode
   // wasn't Connected). Ported from the v5 mockup's BACKUP_ISLANDING_SHIFT
-  // (docs/superpowers/mockups/live-power-flow-dashboard-mockup-v5.html),
+  // (PR #15),
   // which offsets the bus's exit point right and the islanding edge's own
   // exit point left by this same amount, and shifts Junction/Load right
   // by it too, so the two lines run alongside each other instead of on

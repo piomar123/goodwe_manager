@@ -2,9 +2,9 @@
 control.py
 Optimizer-neutral battery control executor - pure logic, no I/O. Turns
 commands (MQTT or dashboard) plus runtime samples into desired values for
-the inverter's control settings. See
-docs/superpowers/notes/2026-09-26-predbat-control-path-brainstorm-state.md
-for the measured inverter behaviour every rule here is based on.
+the inverter's control settings. The measured inverter behaviour every rule
+here is based on is in the brainstorm notes of PR #40 (removed from the tree;
+see the commit history) and in MQTT_TOPICS.md / README.MD.
 """
 import json
 import math

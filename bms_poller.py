@@ -2,9 +2,9 @@
 bms_poller.py
 Optional poller for a Pylontech Force H2 BMS, read through the SolarMan
 Wi-Fi logger attached to it (SolarMan V5 protocol, Modbus slave 1, holding
-registers only). See
-docs/superpowers/specs/2026-09-29-pylontech-bms-poller-design.md for the
-register map and how each field was confirmed.
+registers only). The register map and how each field was confirmed are in
+the design doc of PRs #42 and #46 (removed from the tree once merged; see
+the commit history).
 
 No import-time side effects: pysolarmanv5 is only imported by
 default_client_factory, so a setup without the battery never loads it.

@@ -1,6 +1,6 @@
-/* Live power-flow diagram (see the mockups under
-   docs/superpowers/mockups/, which this was ported from verbatim after
-   several rounds of visual iteration there). Plain CSS, no build step -
+/* Live power-flow diagram (ported verbatim from the HTML mockups of PR #15,
+   after several rounds of visual iteration there; the mockups were removed
+   from the tree later, see the commit history). Plain CSS, no build step -
    matches this project's existing convention of loading everything via
    <link>/<script> tags. */
 
@@ -11,8 +11,7 @@
    grid-bypass edge is a plain straight line - only the inverter-fed case
    (Inverter and Backup aren't adjacent) still bends (see
    diagram-render.js's backupIslanding edge). Ported from the v5 mockup's
-   settled layout (docs/superpowers/mockups/live-power-flow-dashboard-
-   mockup-v5.html) - the earlier layout (Junction beside Inverter, Backup+
+   settled layout (PR #15) - the earlier layout (Junction beside Inverter, Backup+
    Load crammed into one flex row below) is what made every arrow near
    Backup/Junction visually cramped and overlapping. */
 .diagram {
