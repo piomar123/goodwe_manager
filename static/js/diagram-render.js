@@ -1,6 +1,5 @@
 // Wires diagram-calc.js's pure logic to the DOM: draws the connecting
-// lines as hand-built SVG (ported from the mockups under
-// docs/superpowers/mockups/ - several rounds of using the LeaderLine
+// lines as hand-built SVG (ported from the mockups of PR #15 - several rounds of using the LeaderLine
 // library there ran into curved/mis-routed paths and label-offset issues,
 // so this draws everything directly from box positions instead), updates
 // node text/colors on every SSE message, and handles the inline-expand

@@ -59,13 +59,12 @@ large-magnitude negative samples were misclassified as "low output".
 
 ## Known real backup-usage events (excluded from all noise analysis)
 
-- **2026-08-20, ~04:11–08:10 local (02:11–06:10 UTC)**: genuine grid fault
+- **A ~4 h grid fault**: genuine grid fault
   (`vgrid`/`vgrid2`/`vgrid3` → 0V, `grid_mode_label` → Fault,
   `work_mode_label` → Off-Grid), with a relay-chatter tail that outlasted
   the fault/mode flags by 25–30+ min.
-- **2026-06-13, ~07:15–07:50 UTC**: same fault signature, shorter.
-- **2026-09-07, from 13:56 UTC onward**: user manually switched house
-  power source to backup (real usage, not an anomaly) — exclusion left
+- **A ~35 min fault**: same fault signature, shorter.
+- **A manual switch to backup**: the house power source was switched to backup by hand (real usage, not an anomaly) — exclusion left
   open-ended since the session length wasn't fully bounded.
 
 ## Data investigated
@@ -92,7 +91,7 @@ threshold(x) = 18 + 0.001957·x
 
 This does **not** strictly hold: verified against the full 90-day set
 (events excluded), **484 violations**, max excess **+1.77W**, concentrated
-around x≈600–850W on 2026-06-09, 2026-06-17, 2026-07-06.
+around x≈600–850W on three days.
 
 Bumping only the intercept to 20 (same slope):
 
@@ -109,14 +108,7 @@ the strictly-safe 20-intercept line (no violations but doesn't hit the
 literal 35W-at-full-load target)? Or gather more data / pick different
 endpoints? Not decided yet.
 
-## Visual aids (still on disk, LAN-served)
+## Visual aids
 
-- `docs/superpowers/mockups/backup-threshold-calibration.html` — point
-  cloud (1-in-5 subsample, ~791k points) + true max-per-10W-bucket line
-  (full dataset) + both candidate threshold lines. Served via
-  `python3 -m http.server 8321 --bind 0.0.0.0` from the repo root.
-- `docs/superpowers/mockups/live-power-flow-dashboard-mockup-v4.html` —
-  has adaptive-threshold UI controls (`adaptive-intercept` /
-  `adaptive-slope` / `adaptive-margin`), currently still holding stale
-  placeholder defaults (11.62/0.000877/7.5) — **needs updating** to
-  whichever formula above is chosen once decided.
+The calibration point cloud (`backup-threshold-calibration.html`) and the v4/v5 dashboard mockups were
+removed from the tree; they are in PR #15's commit history.

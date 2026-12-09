@@ -236,14 +236,16 @@ names are easy to misread (which field is actually the grid meter, sign
 conventions the `goodwe` library leaves undocumented, real hardware noise/quirks).
 ## Documentation conventions
 
-Design docs for a feature under development live in `docs/superpowers/{specs,plans,notes}/`
+Design docs for a feature under development live in `docs/superpowers/{specs,plans,notes,mockups}/`
 (dated filenames, e.g. `docs/superpowers/notes/2026-09-11-diagram-mockup-checklist.md`).
-Once the feature is implemented and merged, its spec/plan get deleted in a follow-up
+Once the feature is implemented and merged, its spec/plan/mockups get deleted in a follow-up
 commit - the code and tests are the source of truth for current behavior, and the
 design rationale/trade-offs stay recoverable via that PR's commit history rather than
 bloating `main`'s tree with docs that will otherwise silently go stale. `notes/` (recorded
 investigations/decisions, e.g. bug root-causes, calibration data) are longer-lived than
-`specs`/`plans` and are kept unless truly obsolete.
+`specs`/`plans` and are kept unless truly obsolete. This repo is public: keep personal
+specifics (dates of household events, hardware serial numbers, home network details) out of
+docs, notes and code comments.
 
 **Caveat**: if you delete a spec/plan, grep the repo for links to it first (e.g. this
 file used to link straight to a since-deleted sqlite storage spec) - a dangling
