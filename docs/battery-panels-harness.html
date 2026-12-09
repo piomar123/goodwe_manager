@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<!-- Static check page for the Battery cells panel (and, from Task 4, the Battery control panel).
+     Serve the repo root (python3 -m http.server) and open
+     /docs/battery-panels-harness.html; ?sample=2 shows a 2-module sample without
+     cell temperatures, ?scale=rel clicks "relative". SAMPLE = a 4-module BMS sample near the top of a charge, modules from bms_poller.module_stats. -->
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Battery panels harness</title>
+  <link href="/static/bootstrap.min.css" rel="stylesheet">
+  <link href="/static/css/battery.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+</head>
+<body>
+<div class="container py-3">
+    <div class="row" id="bms-panel" style="display: none">
+      <div class="col">
+        <h4>Battery cells <small class="text-muted">(Pylontech BMS)</small></h4>
+        <div id="bms-summary" class="small"></div>
+        <svg id="bms-cells" class="w-100" style="height: 150px"></svg>
+        <div id="bms-modgrid" class="modgrid"></div>
+        <div class="bms-legend d-flex flex-wrap align-items-center column-gap-3 row-gap-1 mt-2">
+          <span><span class="dot" style="background: #5cb85c"></span> ≤ 15 mV</span>
+          <span><span class="dot" style="background: #f0ad4e"></span> ≤ 30 mV</span>
+          <span><span class="dot" style="background: #d9534f"></span> &gt; 30 mV cell spread</span>
+          <span id="bms-scale-wrap" class="d-inline-flex align-items-center gap-1">°C <svg id="bms-scale" width="200" height="22"></svg></span>
+          <span id="bms-scale-sw" class="scale-sw"><a id="bms-scale-abs">absolute</a> · <a id="bms-scale-rel">relative</a></span>
+        </div>
+        <div class="bms-legend mt-1">Each bar is one cell (lowest <span style="color: #d9534f">red</span>, highest
+          <span style="color: #2e8b57">green</span>); the dashed line separates modules. Each coloured block is one
+          BMS temperature sensor (4 per module: cells 1–7, 8–15, 16–22, 23–30). Updated once a minute.</div>
+      </div>
+    </div>
+  <hr class="my-4">
+    <div class="row" id="control-panel" style="display: none">
+      <div class="col">
+        <h4>Battery control <span id="control-shadow" class="badge bg-secondary" style="display: none">shadow</span></h4>
+        <div>Mode: <b id="control-effective"></b> <span id="control-reason" class="text-muted"></span></div>
+        <div id="control-override-box" class="override-box flex-wrap align-items-center gap-2 my-1" hidden>
+          <span><i class="bi bi-hand-index-thumb ov-label"></i> <span class="ov-label">Override:</span>
+            <span id="control-override"></span> <span id="control-override-rel" class="text-warning"></span></span>
+          <form id="control-override-clear" class="ms-auto" method="post" action="/control/override/clear">
+            <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear override</button>
+          </form>
+        </div>
+        <div id="control-command-line">Command: <span class="cmd-value"><span id="control-command"></span><span
+          id="control-command-until"></span></span> <span id="control-command-rel" class="text-muted"></span>
+          <small id="control-command-note"></small></div>
+        <div>Applied: <span id="control-applied" class="badge"></span> <span id="control-error" class="text-danger"></span>
+          · Reserve: <span id="control-reserve"></span></div>
+        <div id="control-warnings" class="text-warning"></div>
+        <div id="control-settings" class="settings-grid mt-2"></div>
+        <details class="mt-2">
+          <summary class="text-muted small">Manual override</summary>
+        <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/override">
+          <div class="col-12">
+            <select class="form-select form-select-sm" name="mode">
+              <option value="auto">auto</option>
+              <option value="charge">charge</option>
+              <option value="export">export</option>
+              <option value="freeze_charge">freeze charge</option>
+              <option value="freeze_export">freeze export</option>
+              <option value="standby">standby</option>
+              <option value="ems_standby">EMS battery standby (test)</option>
+            </select>
+          </div>
+          <div class="col-12"><input class="form-control form-control-sm" name="power_w" type="number" min="100" placeholder="power W"></div>
+          <div class="col-12"><input class="form-control form-control-sm" name="target_soc" type="number" min="0" max="100" placeholder="target %"></div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
+            min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
+          <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Override</button></div>
+        </form>
+        </details>
+      </div>
+    </div>
+  <hr class="my-4">
+  <div id="second"></div>
+</div>
+<script>
+const SAMPLE = {"timestamp": "2026-01-01 12:00:00", "soc": 90.0, "current": 0.0, "cell_mv": [3365, 3365, 3366, 3365, 3366, 3365, 3364, 3363, 3363, 3364, 3366, 3368, 3367, 3366, 3368, 3367, 3365, 3365, 3367, 3367, 3364, 3364, 3363, 3363, 3364, 3364, 3365, 3366, 3366, 3365, 3366, 3365, 3365, 3365, 3364, 3366, 3364, 3364, 3363, 3364, 3363, 3364, 3365, 3366, 3365, 3366, 3365, 3365, 3365, 3365, 3364, 3364, 3364, 3362, 3364, 3364, 3365, 3366, 3366, 3364, 3407, 3409, 3432, 3410, 3410, 3411, 3425, 3407, 3407, 3411, 3408, 3458, 3413, 3409, 3420, 3410, 3410, 3498, 3406, 3410, 3427, 3469, 3408, 3409, 3438, 3410, 3462, 3410, 3411, 3411, 3407, 3405, 3409, 3414, 3409, 3405, 3408, 3407, 3404, 3409, 3409, 3415, 3409, 3409, 3413, 3408, 3410, 3410, 3406, 3409, 3405, 3405, 3403, 3404, 3400, 3405, 3408, 3406, 3410, 3411], "cell_temps": [18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 29.0, 29.0, 29.0, 29.0, 29.0, 29.0, 29.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0], "module_voltages": [100.95, 100.93, 102.62, 102.23], "soh": 96.0, "cycle_count": 762, "bms_temperature": 31.0, "state": "idle", "timestamp_epoch": 0, "cell_voltage_max": 3.498, "cell_voltage_min": 3.362, "module_temp_min": 18.0, "module_temp_max": 29.0, "modules": [{"module": 1, "spread_mv": 5, "cell_max": 12, "cell_max_mv": 3368, "cell_min": 8, "cell_min_mv": 3363, "temp_min": 18.0, "temp_max": 18.0}, {"module": 2, "spread_mv": 4, "cell_max": 1, "cell_max_mv": 3366, "cell_min": 24, "cell_min_mv": 3362, "temp_min": 20.0, "temp_max": 20.0}, {"module": 3, "spread_mv": 92, "cell_max": 18, "cell_max_mv": 3498, "cell_min": 19, "cell_min_mv": 3406, "temp_min": 23.0, "temp_max": 27.0}, {"module": 4, "spread_mv": 15, "cell_max": 12, "cell_max_mv": 3415, "cell_min": 25, "cell_min_mv": 3400, "temp_min": 25.0, "temp_max": 29.0}]};
+const SAMPLE_2 = {"timestamp": "2026-01-01 12:00:00", "soc": 90.0, "current": 0.0, "cell_mv": [3365, 3365, 3366, 3365, 3366, 3365, 3364, 3363, 3363, 3364, 3366, 3368, 3367, 3366, 3368, 3367, 3365, 3365, 3367, 3367, 3364, 3364, 3363, 3363, 3364, 3364, 3365, 3366, 3366, 3365, 3366, 3365, 3365, 3365, 3364, 3366, 3364, 3364, 3363, 3364, 3363, 3364, 3365, 3366, 3365, 3366, 3365, 3365, 3365, 3365, 3364, 3364, 3364, 3362, 3364, 3364, 3365, 3366, 3366, 3364], "cell_temps": null, "module_voltages": [100.95, 100.93], "soh": 96.0, "cycle_count": 762, "bms_temperature": 31.0, "state": "idle", "timestamp_epoch": 0, "cell_voltage_max": 3.498, "cell_voltage_min": 3.362, "module_temp_min": 18.0, "module_temp_max": 29.0, "modules": [{"module": 1, "spread_mv": 5, "cell_max": 12, "cell_max_mv": 3368, "cell_min": 8, "cell_min_mv": 3363, "temp_min": null, "temp_max": null}, {"module": 2, "spread_mv": 4, "cell_max": 1, "cell_max_mv": 3366, "cell_min": 24, "cell_min_mv": 3362, "temp_min": null, "temp_max": null}]};
+const listeners = {};
+window.eventSource = { addEventListener: (name, fn) => { (listeners[name] = listeners[name] || []).push(fn); } };
+</script>
+<script src="/static/js/bms-cells-calc.js"></script>
+<script src="/static/js/bms-cells-render.js"></script>
+<script src="/static/js/control-calc.js"></script>
+<script src="/static/js/control-render.js"></script>
+<script>
+// ?control=plain: no override, command expires in 12 min; default: dashboard override for 7 h.
+const regs = { ems_mode: 11, ems_power_limit: 2000, soc_upper_limit: 100, battery_discharge_depth: 10,
+  battery_charge_current: 19.0, battery_discharge_current: 19.0, work_mode: 3 };
+const inMin = m => new Date(Date.now() + m * 60000).toISOString();
+const OVERRIDE = { mode: 'auto', effective_mode: 'charge', power_w: null, source: 'predbat', expires_at: inMin(12),
+  override: { mode: 'charge', power_w: 2000, target_soc: null, until: inMin(420) }, reason: 'dashboard override',
+  reserve_soc: 12, applied: true, warnings: [], registers: regs, writes_today: 417 };
+const PLAIN = Object.assign({}, OVERRIDE, { effective_mode: 'auto', override: null, reason: 'auto from predbat',
+  registers: Object.assign({}, regs, { ems_mode: 1, ems_power_limit: 0 }) });
+renderControl(new URLSearchParams(location.search).get('control') === 'plain' ? PLAIN : OVERRIDE);
+</script>
+<script>
+const pick = new URLSearchParams(location.search).get('sample') === '2' ? SAMPLE_2 : SAMPLE;
+pick.timestamp_epoch = Math.floor(Date.now() / 1000) - 40;
+(listeners.bms || []).forEach(fn => fn({ data: JSON.stringify(pick) }));
+if (new URLSearchParams(location.search).get('scale') === 'rel') document.getElementById('bms-scale-rel').click();
+</script>
+</body>
+</html>

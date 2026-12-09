@@ -8,6 +8,8 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- BMS: per-module cell spread and temperature range (`modules` in
+  `goodwe/bms`), shown under the dashboard's cell chart.
 - Control: new `standby` mode (no charging, no discharge; dashboard override
   or a manual command; with `target_soc` it tops up with charge mode from 2
   points below the target) and separate setpoint ceilings `CONTROL_MAX_CHARGE_W`

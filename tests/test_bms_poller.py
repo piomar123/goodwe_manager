@@ -489,6 +489,30 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(len(payload['cell_temps']), 60)
         self.assertEqual(payload['module_temps'], [25.7, 27.2])
 
+    def test_payload_has_per_module_stats(self):
+        p = bms_poller.sample_to_payload(bms_poller.decode(SUMMARY, CELLS, WHEN, BLOCKS))
+        self.assertEqual([m['module'] for m in p['modules']], [1, 2])
+        m1 = p['modules'][0]
+        self.assertEqual(m1['spread_mv'], max(CELLS[:30]) - min(CELLS[:30]))
+        self.assertEqual(m1['cell_max'], CELLS[:30].index(max(CELLS[:30])) + 1)
+        self.assertEqual(m1['cell_min_mv'], min(CELLS[:30]))
+        self.assertEqual((m1['temp_min'], m1['temp_max']), (25.0, 26.0))
+        self.assertEqual((p['modules'][1]['temp_min'], p['modules'][1]['temp_max']), (27.0, 28.0))
+
+    def test_module_stats_first_index_wins_ties_and_numbers_within_module(self):
+        cells = [3300] * 30 + [3300] * 5 + [3350, 3350] + [3290] * 23
+        m = bms_poller.module_stats(cells, None)
+        self.assertEqual((m[1]['cell_max'], m[1]['cell_min']), (6, 8))
+        self.assertEqual(m[1]['spread_mv'], 60)
+
+    def test_module_stats_without_temps(self):
+        m = bms_poller.module_stats([3300] * 30, None)
+        self.assertIsNone(m[0]['temp_min'])
+        self.assertIsNone(m[0]['temp_max'])
+
+    def test_module_stats_skips_an_incomplete_module(self):
+        self.assertEqual(len(bms_poller.module_stats([3300] * 45, [20.0] * 45)), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

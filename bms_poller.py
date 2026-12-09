@@ -277,11 +277,35 @@ class PollFailed(Exception):
     pass
 
 
+def module_stats(cell_mv: List[int], cell_temps: Optional[List[float]],
+                 per_module: int = CELLS_PER_MODULE) -> List[dict]:
+    """Per complete module: cell spread, highest/lowest cell (1-based within
+    the module, first index on ties) and the temperature range (None without
+    cell temperatures). A trailing incomplete module is left out."""
+    stats = []
+    for m in range(len(cell_mv) // per_module):
+        lo, hi = m * per_module, (m + 1) * per_module
+        cells = cell_mv[lo:hi]
+        temps = cell_temps[lo:hi] if cell_temps and len(cell_temps) >= hi else None
+        i_max, i_min = cells.index(max(cells)), cells.index(min(cells))
+        stats.append({
+            'module': m + 1,
+            'spread_mv': cells[i_max] - cells[i_min],
+            'cell_max': i_max + 1, 'cell_max_mv': cells[i_max],
+            'cell_min': i_min + 1, 'cell_min_mv': cells[i_min],
+            'temp_min': min(temps) if temps else None,
+            'temp_max': max(temps) if temps else None,
+        })
+    return stats
+
+
 def sample_to_payload(sample: BmsSample) -> dict:
     """MQTT payload: every decoded field (numbers, `state` a string,
-    `fully_charged` a bool); the raw register block stays in bms.db only."""
+    `fully_charged` a bool) plus the derived per-module `modules` list; the raw
+    register block stays in bms.db only."""
     payload = asdict(sample)
     del payload['raw_1100']
+    payload['modules'] = module_stats(sample.cell_mv, sample.cell_temps)
     return payload
 
 

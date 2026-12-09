@@ -43,7 +43,9 @@ sample, with **real JSON numbers** (unlike `telemetry`):
  "charge_today_wh": 2652, "discharge_today_wh": 4021,
  "charge_total_kwh": 4942, "discharge_total_kwh": 4902, "fully_charged": false,
  "module_voltages": [98.25, 98.24], "module_temps": [25.7, 27.2],
- "cell_mv": [3276, 3275, ...], "cell_temps": [26.0, 26.0, ...]}
+ "cell_mv": [3276, 3275, ...], "cell_temps": [26.0, 26.0, ...],
+ "modules": [{"module": 1, "spread_mv": 3, "cell_max": 4, "cell_max_mv": 3276,
+              "cell_min": 25, "cell_min_mv": 3273, "temp_min": 25.0, "temp_max": 26.0}, ...]}
 ```
 
 - `current` is positive while charging (the inverter's `ibattery1` uses the
@@ -55,6 +57,11 @@ sample, with **real JSON numbers** (unlike `telemetry`):
   `cell_mv` / `cell_temps` one per cell (cell n is in module n // 30). Cell
   temperatures come in 1 °C steps, with about 8 cells sharing each reading.
 - Ids are 0-based: cells 0-59, modules 0-1.
+- `modules` is derived from `cell_mv` / `cell_temps` (not stored in bms.db):
+  one entry per complete 30-cell module, `module` and `cell_max` / `cell_min`
+  1-based (cells numbered within the module, first one on ties),
+  `spread_mv` = highest - lowest cell, `temp_min` / `temp_max` the module's
+  sensor range, `null` when the sample has no cell temperatures.
 - `charge_today_wh`/`discharge_today_wh` reset at midnight (BMS clock).
 
 Nothing is published while the BMS can't be read - use `expire_after` on
