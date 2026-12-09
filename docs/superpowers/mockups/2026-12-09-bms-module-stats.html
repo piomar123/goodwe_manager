@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link href="/static/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <title>Mockup: battery panels</title>
+  <style>
+    .mock-note { border-left: 3px solid #6c757d; padding-left: .6rem; color: #aaa; font-size: .85rem; }
+    .override-box { border: 1px solid #f0ad4e; background: rgba(240, 173, 78, .12); border-radius: .35rem; padding: .35rem .6rem; }
+    .override-box .ov-label { color: #f0ad4e; font-weight: 600; }
+    .cmd-inactive { color: #6c757d; }
+    .cmd-inactive .cmd-value { text-decoration: line-through; }
+    .settings-grid { display: grid; grid-template-columns: repeat(4, max-content); justify-content: start; gap: .3rem 1.6rem; font-size: .8rem; }
+    @media (max-width: 700px) { .settings-grid { grid-template-columns: repeat(2, max-content); } }
+    .scale-sw { font-size: .72rem; color: #7a8086; }
+    .scale-sw a { color: #7a8086; text-decoration: none; cursor: pointer; }
+    .scale-sw a.on { color: #ced4da; border-bottom: 1px dotted #ced4da; }
+    .seg .btn { padding: .05rem .5rem; font-size: .75rem; }
+    .settings-grid .k { color: #9aa0a6; }
+    .settings-grid .v { color: #e9ecef; font-variant-numeric: tabular-nums; }
+    .settings-grid .lbl { color: #9aa0a6; }
+    .legend { font-size: .75rem; color: #9aa0a6; }
+    svg text { font-family: inherit; }
+    .modgrid { display: grid; grid-template-columns: repeat(4, 1fr); margin-left: 52px; font-size: .8rem; text-align: center; line-height: 1.3; }
+    .modgrid > div { padding: .2rem .15rem; border-left: 1px dashed #777; }
+    .modgrid > div:first-child { border-left: 0; }
+    .modgrid .name { color: #ced4da; font-weight: 600; }
+    .modgrid .sub { color: #9aa0a6; }
+    .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; vertical-align: baseline; }
+    @media (max-width: 576px) { .modgrid { margin-left: 34px; font-size: .72rem; } }
+  </style>
+</head>
+<body>
+<div class="container py-3">
+  <h3>Mockup <small class="text-muted">real BMS sample 2026-12-09 09:29 (module 3 = old "was top", spread ~90 mV)</small></h3>
+
+  <div class="row mt-3">
+    <div class="col">
+      <h4>Battery cells <small class="text-muted">(Pylontech BMS)</small></h4>
+      <div class="small mb-1" id="summary"></div>
+      <svg id="chartA" class="w-100" style="height: 150px"></svg>
+      <div id="modgrid" class="modgrid"></div>
+      <div class="legend d-flex flex-wrap align-items-center column-gap-3 row-gap-1 mt-2">
+        <span><span class="dot" style="background:#5cb85c"></span> ≤ 15 mV</span>
+        <span><span class="dot" style="background:#f0ad4e"></span> ≤ 30 mV</span>
+        <span><span class="dot" style="background:#d9534f"></span> &gt; 30 mV cell spread</span>
+        <span class="d-inline-flex align-items-center gap-1">°C <svg id="scale" width="200" height="22"></svg></span>
+        <span class="scale-sw"><a id="abs" class="on">absolute</a> · <a id="rel">relative</a></span>
+      </div>
+      <div class="legend mt-1">Each coloured block is one BMS temperature sensor (4 per module: cells 1–7, 8–15, 16–22, 23–30).</div>
+    </div>
+  </div>
+
+  <hr class="my-4">
+
+  <div class="row">
+    <div class="col-lg-8">
+      <div class="mock-note mb-2">Battery control while an override is active.</div>
+      <h4>Battery control</h4>
+      <div>Mode: <b>charge</b> <span class="text-muted">(override)</span></div>
+      <div class="override-box d-flex flex-wrap align-items-center gap-2 my-1">
+        <span><i class="bi bi-hand-index-thumb ov-label"></i> <span class="ov-label">Override:</span> charge 2000 W · until 19:54:16 <span class="text-warning">(in 7 h 0 min)</span></span>
+        <button class="btn btn-sm btn-warning ms-auto"><i class="bi bi-x-lg"></i> Clear override</button>
+      </div>
+      <div class="cmd-inactive">Command: <span class="cmd-value">auto from predbat</span> <small>(not applied while the override is on)</small></div>
+      <div>Applied: <span class="badge bg-success">yes</span> · Reserve: 12 % · <span class="text-muted small">writes today 417</span></div>
+      <div class="settings-grid mt-2">
+        <div><div><span class="k">EMS mode</span> <span class="v">11</span> <span class="lbl">Charge battery</span></div>
+             <div><span class="k">EMS power</span> <span class="v">2000 W</span></div></div>
+        <div><div><span class="k">Max SoC</span> <span class="v">100 %</span></div>
+             <div><span class="k">Min SoC</span> <span class="v">10 %</span></div></div>
+        <div><div><span class="k">Charge current</span> <span class="v">19 A</span></div>
+             <div><span class="k">Discharge current</span> <span class="v">19 A</span></div></div>
+        <div><div><span class="k">Work mode</span> <span class="v">3</span> <span class="lbl">Eco</span></div></div>
+      </div>
+      <details class="mt-2" open>
+        <summary class="text-muted small">Manual override</summary>
+        <form class="row row-cols-lg-auto g-2 align-items-center mt-1" onsubmit="return false">
+          <div class="col-12"><select class="form-select form-select-sm"><option>auto</option><option>charge</option></select></div>
+          <div class="col-12"><input class="form-control form-control-sm" type="number" placeholder="power W"></div>
+          <div class="col-12"><input class="form-control form-control-sm" type="number" placeholder="target %"></div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" type="number" value="60" style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
+          <div class="col-12"><button class="btn btn-sm btn-warning">Override</button></div>
+        </form>
+      </details>
+
+      <div class="mock-note mt-4 mb-2">The same panel without an override.</div>
+      <h4>Battery control</h4>
+      <div>Mode: <b>auto</b></div>
+      <div>Command: auto from predbat · until 14:05:00 <span class="text-muted">(in 12 min)</span></div>
+      <div>Applied: <span class="badge bg-success">yes</span> · Reserve: 12 % · <span class="text-muted small">writes today 417</span></div>
+      <div class="settings-grid mt-2">
+        <div><div><span class="k">EMS mode</span> <span class="v">1</span> <span class="lbl">Auto</span></div>
+             <div><span class="k">EMS power</span> <span class="v">0 W</span></div></div>
+        <div><div><span class="k">Max SoC</span> <span class="v">100 %</span></div>
+             <div><span class="k">Min SoC</span> <span class="v">10 %</span></div></div>
+        <div><div><span class="k">Charge current</span> <span class="v">19 A</span></div>
+             <div><span class="k">Discharge current</span> <span class="v">19 A</span></div></div>
+        <div><div><span class="k">Work mode</span> <span class="v">3</span> <span class="lbl">Eco</span></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SAMPLE = {"timestamp": "2026-12-09 09:29:35", "soc": 90.0, "current": 0.0, "cell_mv": [3365, 3365, 3366, 3365, 3366, 3365, 3364, 3363, 3363, 3364, 3366, 3368, 3367, 3366, 3368, 3367, 3365, 3365, 3367, 3367, 3364, 3364, 3363, 3363, 3364, 3364, 3365, 3366, 3366, 3365, 3366, 3365, 3365, 3365, 3364, 3366, 3364, 3364, 3363, 3364, 3363, 3364, 3365, 3366, 3365, 3366, 3365, 3365, 3365, 3365, 3364, 3364, 3364, 3362, 3364, 3364, 3365, 3366, 3366, 3364, 3407, 3409, 3432, 3410, 3410, 3411, 3425, 3407, 3407, 3411, 3408, 3458, 3413, 3409, 3420, 3410, 3410, 3498, 3406, 3410, 3427, 3469, 3408, 3409, 3438, 3410, 3462, 3410, 3411, 3411, 3407, 3405, 3409, 3414, 3409, 3405, 3408, 3407, 3404, 3409, 3409, 3415, 3409, 3409, 3413, 3408, 3410, 3410, 3406, 3409, 3405, 3405, 3403, 3404, 3400, 3405, 3408, 3406, 3410, 3411], "cell_temps": [18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 27.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 23.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0, 28.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 26.0, 29.0, 29.0, 29.0, 29.0, 29.0, 29.0, 29.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0, 25.0], "module_voltages": [100.95, 100.93, 102.62, 102.23], "soh": 96.0, "cycle_count": 762, "bms_temperature": 31.0};
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const PER = 30, TOP = 6, BAR_H = 112, STRIP_Y = 124, STRIP_H = 18;
+const SECTIONS = [[0, 7], [7, 15], [15, 22], [22, 30]];
+const el = (n, a, t) => { const e = document.createElementNS(SVG_NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t !== undefined) e.textContent = t; return e; };
+function tempColor(t, lo, hi) {
+  const x = Math.max(0, Math.min(1, (t - lo) / (hi - lo)));
+  return `hsl(${Math.round(265 - 265 * x)}, 72%, ${52 + 4 * Math.sin(Math.PI * x)}%)`;
+}
+const spreadColor = mv => mv <= 15 ? '#5cb85c' : mv <= 30 ? '#f0ad4e' : '#d9534f';
+
+function draw(s, lo, hi) {
+  const svg = document.getElementById('chartA');
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const W = svg.clientWidth || 900, LEFT = W < 576 ? 34 : 52;
+  svg.setAttribute('viewBox', `0 0 ${W} 150`);
+  const n = s.cell_mv.length, step = (W - LEFT) / n, gap = step > 6 ? 2 : (step > 3 ? 1 : 0.5);
+  const mvLo = Math.min(...s.cell_mv) - 3, mvHi = Math.max(...s.cell_mv) + 3;
+  const minI = s.cell_mv.indexOf(Math.min(...s.cell_mv)), maxI = s.cell_mv.indexOf(Math.max(...s.cell_mv));
+  const fs = W < 576 ? 9 : 11;
+  svg.appendChild(el('text', { x: LEFT - 3, y: TOP + 9, 'text-anchor': 'end', 'font-size': fs, fill: '#9aa0a6' }, (mvHi / 1000).toFixed(3)));
+  svg.appendChild(el('text', { x: LEFT - 3, y: TOP + BAR_H, 'text-anchor': 'end', 'font-size': fs, fill: '#9aa0a6' }, (mvLo / 1000).toFixed(3)));
+  svg.appendChild(el('text', { x: LEFT - 3, y: STRIP_Y + 13, 'text-anchor': 'end', 'font-size': fs, fill: '#9aa0a6' }, '°C'));
+  s.cell_mv.forEach((mv, i) => {
+    const h = Math.max(1, (mv - mvLo) / (mvHi - mvLo) * BAR_H);
+    const r = el('rect', { x: LEFT + i * step + gap / 2, y: TOP + BAR_H - h, width: Math.max(0.8, step - gap), height: h,
+      fill: i === minI ? '#d9534f' : i === maxI ? '#2e8b57' : '#6c8ebf' });
+    r.appendChild(el('title', {}, `Module ${Math.floor(i / PER) + 1} cell ${i % PER + 1}: ${(mv / 1000).toFixed(3)} V, ${s.cell_temps[i]} °C`));
+    svg.appendChild(r);
+  });
+  for (let m = 0; m < n / PER; m++) {
+    SECTIONS.forEach(([a, b]) => {
+      const t = s.cell_temps[m * PER + a], x = LEFT + (m * PER + a) * step, w = (b - a) * step;
+      const r = el('rect', { x: x + 0.5, y: STRIP_Y, width: w - 1, height: STRIP_H, rx: 2, fill: tempColor(t, lo, hi) });
+      r.appendChild(el('title', {}, `Module ${m + 1} cells ${a + 1}–${b}: ${t} °C`));
+      svg.appendChild(r);
+      if (w >= 16) svg.appendChild(el('text', { x: x + w / 2, y: STRIP_Y + 13, 'text-anchor': 'middle', 'font-size': w < 24 ? 9 : 11, fill: '#111' }, `${Math.round(t)}`));
+    });
+    if (m > 0) { const x = LEFT + m * PER * step; svg.appendChild(el('line', { x1: x, x2: x, y1: TOP, y2: STRIP_Y + STRIP_H, stroke: '#999', 'stroke-dasharray': '4 3' })); }
+  }
+  // per-module rows as HTML, so they wrap on narrow screens
+  const grid = document.getElementById('modgrid');
+  grid.style.marginLeft = LEFT + 'px';
+  grid.innerHTML = '';
+  for (let m = 0; m < n / PER; m++) {
+    const mv = s.cell_mv.slice(m * PER, m * PER + PER), tc = s.cell_temps.slice(m * PER, m * PER + PER);
+    const sp = Math.max(...mv) - Math.min(...mv);
+    const hiId = m * PER + mv.indexOf(Math.max(...mv)) + 1, loId = m * PER + mv.indexOf(Math.min(...mv)) + 1;
+    const d = document.createElement('div');
+    d.innerHTML = `<div class="name">Module ${m + 1}</div>
+      <div class="sub">${Math.min(...tc).toFixed(0)}–${Math.max(...tc).toFixed(0)} °C</div>
+      <div class="sub">${s.module_voltages[m].toFixed(2)} V</div>
+      <div style="color:${spreadColor(sp)}"><span class="dot" style="background:${spreadColor(sp)}"></span> ${sp} mV</div>
+      ${sp > 15 ? `<div><span style="color:#2e8b57">↑${hiId}</span> <span style="color:#d9534f">↓${loId}</span></div>` : ''}`;
+    grid.appendChild(d);
+  }
+  // scale
+  const sc = document.getElementById('scale'); while (sc.firstChild) sc.removeChild(sc.firstChild);
+  const defs = el('defs', {}), g = el('linearGradient', { id: 'tg' });
+  for (let k = 0; k <= 10; k++) g.appendChild(el('stop', { offset: `${k * 10}%`, 'stop-color': tempColor(lo + (hi - lo) * k / 10, lo, hi) }));
+  defs.appendChild(g); sc.appendChild(defs);
+  sc.appendChild(el('rect', { x: 6, y: 1, width: 188, height: 8, fill: 'url(#tg)' }));
+  const ticks = hi - lo > 20 ? [5, 10, 15, 20, 25, 30, 35] : [lo, Math.round((lo + hi) / 2), hi];
+  ticks.forEach(t => { const x = 6 + (t - lo) / (hi - lo) * 188;
+    sc.appendChild(el('text', { x, y: 21, 'text-anchor': 'middle', 'font-size': 10, fill: '#9aa0a6' }, `${t}`)); });
+}
+
+Promise.resolve(SAMPLE).then(s => {
+  document.getElementById('summary').textContent =
+    `idle · SoC ${s.soc} % · SOH ${s.soh} %, ${s.cycle_count} cycles · BMS board ${s.bms_temperature} °C · sample ${s.timestamp}`;
+  const lo = Math.min(...s.cell_temps), hi = Math.max(...s.cell_temps);
+  let rel = false;
+  const show = () => {
+    rel ? draw(s, lo, hi) : draw(s, 5, 35);
+    document.getElementById('abs').className = rel ? '' : 'on';
+    document.getElementById('rel').className = rel ? 'on' : '';
+  };
+  document.getElementById('abs').onclick = () => { rel = false; show(); };
+  document.getElementById('rel').onclick = () => { rel = true; show(); };
+  window.addEventListener('resize', show);
+  show();
+});
+</script>
+</body>
+</html>
