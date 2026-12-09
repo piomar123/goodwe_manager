@@ -74,8 +74,66 @@
     return tempC === undefined || tempC === null ? label : label + ', ' + tempC + ' °C';
   }
 
+  // BMS temperature sensors per module: 4, each covering a fixed run of
+  // cells (0-based [from, to) within the module).
+  var TEMP_SECTIONS = [[0, 7], [7, 15], [15, 22], [22, 30]];
+  var ABSOLUTE_SCALE = { lo: 5, hi: 35 };
+
+  // Colour scale for the temperature blocks: fixed 5-35 °C ('absolute') or
+  // the sample's coldest-warmest sensor ('relative', at least 2 °C wide).
+  function tempScale(mode, cellTemps) {
+    if (mode !== 'relative') return { lo: ABSOLUTE_SCALE.lo, hi: ABSOLUTE_SCALE.hi };
+    var lo = Math.min.apply(null, cellTemps), hi = Math.max.apply(null, cellTemps);
+    if (hi - lo < 2) {
+      var mid = (hi + lo) / 2;
+      lo = mid - 1;
+      hi = mid + 1;
+    }
+    return { lo: lo, hi: hi };
+  }
+
+  // hue 265 (blue-purple, scale.lo) -> 0 (red, scale.hi), slightly lighter
+  // in the middle so the greens/yellows don't look dull.
+  function tempColor(t, scale) {
+    var x = (t - scale.lo) / (scale.hi - scale.lo);
+    x = Math.max(0, Math.min(1, x));
+    var hue = Math.round(265 * (1 - x));
+    var light = Math.round((52 + 4 * Math.sin(Math.PI * x)) * 10) / 10;
+    return 'hsl(' + hue + ', 72%, ' + light + '%)';
+  }
+
+  function spreadColor(mv) {
+    if (mv <= 15) return '#5cb85c';
+    if (mv <= 30) return '#f0ad4e';
+    return '#d9534f';
+  }
+
+  // The sensor sections of one module (0-based), as stack cell indices.
+  function moduleSections(cellTemps, moduleIdx) {
+    var base = moduleIdx * CELLS_PER_MODULE;
+    return TEMP_SECTIONS.map(function (s) {
+      return { from: base + s[0], to: base + s[1], temp: cellTemps[base + s[0]] };
+    });
+  }
+
+  function scaleTicks(scale) {
+    if (scale.lo === ABSOLUTE_SCALE.lo && scale.hi === ABSOLUTE_SCALE.hi) {
+      var out = [];
+      for (var t = scale.lo; t <= scale.hi; t += 5) out.push(t);
+      return out;
+    }
+    return [scale.lo, Math.round((scale.lo + scale.hi) / 2), scale.hi];
+  }
+
   var BmsCellsCalc = {
     CELLS_PER_MODULE: CELLS_PER_MODULE,
+    TEMP_SECTIONS: TEMP_SECTIONS,
+    ABSOLUTE_SCALE: ABSOLUTE_SCALE,
+    tempScale: tempScale,
+    tempColor: tempColor,
+    spreadColor: spreadColor,
+    moduleSections: moduleSections,
+    scaleTicks: scaleTicks,
     cellScale: cellScale,
     cellExtremes: cellExtremes,
     moduleBoundaries: moduleBoundaries,

@@ -55,3 +55,38 @@ test('cellLabel names module and cell, with the temperature when there is one', 
   assert.equal(cellLabel(0, 3276, undefined), 'Module 1 cell 1: 3.276 V');
   assert.equal(cellLabel(1, 3276, -2.5), 'Module 1 cell 2: 3.276 V, -2.5 °C');
 });
+
+const {
+  tempScale, tempColor, spreadColor, moduleSections, scaleTicks, TEMP_SECTIONS, ABSOLUTE_SCALE,
+} = require('../../static/js/bms-cells-calc.js');
+
+test('TEMP_SECTIONS and ABSOLUTE_SCALE', () => {
+  assert.deepEqual(TEMP_SECTIONS, [[0, 7], [7, 15], [15, 22], [22, 30]]);
+  assert.deepEqual(ABSOLUTE_SCALE, { lo: 5, hi: 35 });
+});
+test('tempScale absolute is fixed 5-35', () => assert.deepEqual(tempScale('absolute', [18, 29]), { lo: 5, hi: 35 }));
+test('tempScale relative spans the sample', () => assert.deepEqual(tempScale('relative', [23, 18, 29]), { lo: 18, hi: 29 }));
+test('tempScale relative keeps at least 2 °C when all equal', () => assert.deepEqual(tempScale('relative', [18, 18]), { lo: 17, hi: 19 }));
+test('tempColor ends: blue-purple at lo, red at hi, clamped outside', () => {
+  const s = { lo: 5, hi: 35 };
+  assert.equal(tempColor(5, s), 'hsl(265, 72%, 52%)');
+  assert.equal(tempColor(35, s), 'hsl(0, 72%, 52%)');
+  assert.equal(tempColor(50, s), tempColor(35, s));
+  assert.equal(tempColor(-10, s), tempColor(5, s));
+});
+test('tempColor of an equal-temperature relative scale is a valid colour', () => {
+  assert.match(tempColor(18, tempScale('relative', [18, 18])), /^hsl\(\d+, 72%, \d+(\.\d+)?%\)$/);
+});
+test('spreadColor thresholds 15 / 30 mV', () => {
+  assert.equal(spreadColor(15), '#5cb85c'); assert.equal(spreadColor(16), '#f0ad4e');
+  assert.equal(spreadColor(30), '#f0ad4e'); assert.equal(spreadColor(31), '#d9534f');
+});
+test('moduleSections follows the 7/8/7/8 sensor layout', () => {
+  const t = Array(60).fill(20); t[30 + 15] = 27;
+  assert.deepEqual(moduleSections(t, 1).map(s => [s.from, s.to, s.temp]),
+    [[30, 37, 20], [37, 45, 20], [45, 52, 27], [52, 60, 20]]);
+});
+test('scaleTicks', () => {
+  assert.deepEqual(scaleTicks({ lo: 5, hi: 35 }), [5, 10, 15, 20, 25, 30, 35]);
+  assert.deepEqual(scaleTicks({ lo: 18, hi: 29 }), [18, 24, 29]);
+});
