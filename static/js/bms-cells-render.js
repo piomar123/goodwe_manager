@@ -120,7 +120,7 @@
     grid.style.marginLeft = left + 'px';
     clear(grid);
     var modules = s.modules || [];
-    grid.style.gridTemplateColumns = 'repeat(' + Math.max(1, modules.length) + ', 1fr)';
+    grid.style.gridTemplateColumns = C.moduleGridColumns(modules.length, s.cell_mv.length);
     modules.forEach(function (m, i) {
       var color = C.spreadColor(m.spread_mv);
       var cell = document.createElement('div');
@@ -208,5 +208,9 @@
     render();
   });
   setInterval(render, 10000);  // keeps the age (and the stale greying) current
-  window.addEventListener('resize', render);
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(render, 150);  // once the resize settles, not on every event
+  });
 })();

@@ -23,7 +23,7 @@
   }
 
   function commandText(c) {
-    if (c.mode === 'auto' && !c.source) return 'none';
+    if (!K.hasCommand(c)) return 'none';
     return c.mode + (c.power_w ? ' ' + c.power_w + ' W' : '') +
       (c.power_clamped ? ' (clamped to ' + c.power_applied_w + ' W)' : '') +
       (c.target_soc != null ? ' → ' + c.target_soc + '%' : '') + ' from ' + c.source;
@@ -67,7 +67,7 @@
   }
 
   function renderCommand(c) {
-    var overridden = !!c.override;
+    var overridden = !!c.override && K.hasCommand(c);  // nothing to strike through otherwise
     byId('control-command-line').className = overridden ? 'cmd-inactive' : '';
     text('control-command', commandText(c));
     var until = splitUntil(c.expires_at);

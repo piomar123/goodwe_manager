@@ -510,6 +510,11 @@ class PayloadTest(unittest.TestCase):
         self.assertIsNone(m[0]['temp_min'])
         self.assertIsNone(m[0]['temp_max'])
 
+    def test_module_stats_needs_a_temperature_for_every_cell(self):
+        # Same rule as the dashboard: temperatures only when they cover the stack.
+        m = bms_poller.module_stats([3300] * 60, [20.0] * 45)
+        self.assertEqual([(x['temp_min'], x['temp_max']) for x in m], [(None, None), (None, None)])
+
     def test_module_stats_skips_an_incomplete_module(self):
         self.assertEqual(len(bms_poller.module_stats([3300] * 45, [20.0] * 45)), 1)
 

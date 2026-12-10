@@ -88,5 +88,23 @@ test('moduleSections follows the 7/8/7/8 sensor layout', () => {
 });
 test('scaleTicks', () => {
   assert.deepEqual(scaleTicks({ lo: 5, hi: 35 }), [5, 10, 15, 20, 25, 30, 35]);
-  assert.deepEqual(scaleTicks({ lo: 18, hi: 29 }), [18, 24, 29]);
+  assert.deepEqual(scaleTicks({ lo: 18, hi: 29 }), [18, 20, 22, 24, 26, 28]);
+});
+
+test('tempScale relative rounds out to whole degrees', () => {
+  assert.deepEqual(tempScale('relative', [18.3, 18.6]), { lo: 17, hi: 19 });
+  assert.deepEqual(tempScale('relative', [14.3, 22.6]), { lo: 14, hi: 23 });
+});
+
+test('scaleTicks on a relative scale are whole, evenly stepped degrees', () => {
+  assert.deepEqual(scaleTicks({ lo: 17, hi: 19 }), [17, 18, 19]);
+  assert.deepEqual(scaleTicks({ lo: 14, hi: 23 }), [14, 16, 18, 20, 22]);
+});
+
+const { moduleGridColumns } = require('../../static/js/bms-cells-calc.js');
+
+test('moduleGridColumns sizes columns by cells so a partial module keeps its share', () => {
+  assert.equal(moduleGridColumns(4, 120), 'repeat(4, 30fr)');
+  assert.equal(moduleGridColumns(2, 75), 'repeat(2, 30fr) 15fr');
+  assert.equal(moduleGridColumns(0, 0), 'repeat(1, 1fr)');
 });

@@ -80,14 +80,15 @@
   var ABSOLUTE_SCALE = { lo: 5, hi: 35 };
 
   // Colour scale for the temperature blocks: fixed 5-35 °C ('absolute') or
-  // the sample's coldest-warmest sensor ('relative', at least 2 °C wide).
+  // the sample's coldest-warmest sensor rounded out to whole degrees
+  // ('relative', at least 2 °C wide).
   function tempScale(mode, cellTemps) {
     if (mode !== 'relative') return { lo: ABSOLUTE_SCALE.lo, hi: ABSOLUTE_SCALE.hi };
-    var lo = Math.min.apply(null, cellTemps), hi = Math.max.apply(null, cellTemps);
-    if (hi - lo < 2) {
-      var mid = (hi + lo) / 2;
-      lo = mid - 1;
-      hi = mid + 1;
+    var lo = Math.floor(Math.min.apply(null, cellTemps)), hi = Math.ceil(Math.max.apply(null, cellTemps));
+    var missing = 2 - (hi - lo);
+    if (missing > 0) {
+      lo -= Math.ceil(missing / 2);
+      hi += Math.floor(missing / 2);
     }
     return { lo: lo, hi: hi };
   }
@@ -116,13 +117,25 @@
     });
   }
 
+  // Whole-degree ticks at the smallest step of 1, 2, 5 or 10 that gives at
+  // most 7 of them (5-35 -> every 5 °C).
   function scaleTicks(scale) {
-    if (scale.lo === ABSOLUTE_SCALE.lo && scale.hi === ABSOLUTE_SCALE.hi) {
-      var out = [];
-      for (var t = scale.lo; t <= scale.hi; t += 5) out.push(t);
-      return out;
+    var steps = [1, 2, 5, 10], step = 10;
+    for (var k = 0; k < steps.length; k++) {
+      if ((scale.hi - scale.lo) / steps[k] <= 6) { step = steps[k]; break; }
     }
-    return [scale.lo, Math.round((scale.lo + scale.hi) / 2), scale.hi];
+    var out = [];
+    for (var t = Math.ceil(scale.lo / step) * step; t <= scale.hi; t += step) out.push(t);
+    return out;
+  }
+
+  // CSS grid columns for the per-module figures: one per complete module,
+  // sized in cells, plus an empty track for a trailing partial module so the
+  // columns stay under their bars.
+  function moduleGridColumns(moduleCount, cellCount) {
+    if (!moduleCount) return 'repeat(1, 1fr)';
+    var rest = cellCount - moduleCount * CELLS_PER_MODULE;
+    return 'repeat(' + moduleCount + ', ' + CELLS_PER_MODULE + 'fr)' + (rest > 0 ? ' ' + rest + 'fr' : '');
   }
 
   var BmsCellsCalc = {
@@ -134,6 +147,7 @@
     spreadColor: spreadColor,
     moduleSections: moduleSections,
     scaleTicks: scaleTicks,
+    moduleGridColumns: moduleGridColumns,
     cellScale: cellScale,
     cellExtremes: cellExtremes,
     moduleBoundaries: moduleBoundaries,

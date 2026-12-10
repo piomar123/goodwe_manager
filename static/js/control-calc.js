@@ -36,6 +36,11 @@
     return until + ' (in ' + (h ? h + ' h ' + (min % 60) : min) + ' min)';
   }
 
+  // False when the executor has nothing to apply (auto, nobody asked).
+  function hasCommand(c) {
+    return !(c.mode === 'auto' && !c.source);
+  }
+
   function present(v) {
     return v !== undefined && v !== null;
   }
@@ -72,6 +77,7 @@
     EMS_MODES: EMS_MODES,
     WORK_MODES: WORK_MODES,
     formatUntil: formatUntil,
+    hasCommand: hasCommand,
     settingsGroups: settingsGroups,
   };
 

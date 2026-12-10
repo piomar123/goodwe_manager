@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { formatUntil, settingsGroups, EMS_MODES, WORK_MODES } = require('../../static/js/control-calc.js');
+const { formatUntil, settingsGroups, hasCommand, EMS_MODES, WORK_MODES } = require('../../static/js/control-calc.js');
 
 const now = Date.parse('2026-12-09T12:00:00+01:00');
 
@@ -49,4 +49,10 @@ test('settingsGroups skips missing keys and drops empty pairs', () => {
 test('formatUntil rounds to the nearest minute, so a fresh 7 h override reads 7 h 0 min', () => {
   assert.match(formatUntil('2026-12-09T19:00:00+01:00', now + 50), /\(in 7 h 0 min\)$/);
   assert.match(formatUntil('2026-12-09T12:01:40+01:00', now), /\(in 2 min\)$/);
+});
+
+test('hasCommand is false only for auto without a source', () => {
+  assert.equal(hasCommand({ mode: 'auto', source: null }), false);
+  assert.equal(hasCommand({ mode: 'auto', source: 'predbat' }), true);
+  assert.equal(hasCommand({ mode: 'charge', source: 'predbat' }), true);
 });
