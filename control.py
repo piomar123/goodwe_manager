@@ -321,14 +321,17 @@ class Sample:
     bms_charge_limit_a: Optional[float] = None
     bms_discharge_limit_a: Optional[float] = None
     off_grid: bool = False
+    battery_mode: Optional[int] = None  # GoodWe: 1 standby, 2 discharge, 3 charge
 
     @staticmethod
     def from_runtime(data: dict) -> 'Sample':
         soc = _float_or_none(data.get('battery_soc'))
         if soc is not None and not 0 <= soc <= 100:
             soc = None
+        battery_mode = _float_or_none(data.get('battery_mode'))
         return Sample(soc, _float_or_none(data.get('vbattery1')), _float_or_none(data.get('battery_charge_limit')),
-                      _float_or_none(data.get('battery_discharge_limit')), is_off_grid(data))
+                      _float_or_none(data.get('battery_discharge_limit')), is_off_grid(data),
+                      None if battery_mode is None else int(battery_mode))
 
 
 def is_off_grid(data: dict) -> bool:
@@ -348,6 +351,8 @@ OFF_GRID_RELEASE = timedelta(seconds=60)
 FLOOR_STEP = 3  # freeze floor follows a rising SoC in steps of this many points
 MIN_FLOOR_SAMPLES = 3  # freeze floor needs this many SoC samples (startup, after reconnect gaps)
 INVERTER_RESUME_MARGIN = 5  # inverter discharges again only this far above its minimum SoC
+KICK_TIMEOUT = timedelta(minutes=2)  # discharge kick: longest wait to start, and to see discharge
+BATTERY_STANDBY, BATTERY_DISCHARGING = 1, 2  # Sample.battery_mode
 
 
 class _Debounce:
@@ -402,6 +407,12 @@ class Executor:
         # After an override ends below the normal minimum: hold the minimum at
         # the SoC (never above it, DoD Holding would charge from the grid).
         self._restore_floor: Optional[int] = None
+        # Discharge kick: after the minimum drops, the inverter stays idle until
+        # SoC >= old minimum + INVERTER_RESUME_MARGIN; writing 0 restarts it.
+        self._last_depth: Optional[int] = None  # last desired battery_discharge_depth
+        self._kick_from: Optional[int] = None  # armed: the depth the inverter stopped at
+        self._kick_armed_at: Optional[datetime] = None
+        self._kick_started: Optional[datetime] = None
         self._min_soc_hold = False
         self._guard_until: Optional[datetime] = None
 
@@ -523,11 +534,8 @@ class Executor:
         self._floor_override = fo
         if self.effective_reserve != before_reserve:
             self._reset_reserve_latch()
-        if self.effective_min_soc != before_min:
-            self._on_min_soc_change()
-
-    def _on_min_soc_change(self) -> None:
-        """Hook for the discharge kick."""
+        if self.effective_min_soc < before_min and self._last_depth is not None:
+            self._kick_from, self._kick_armed_at = self._last_depth, None  # armed at the next tick
 
     @property
     def last_soc(self) -> Optional[float]:
@@ -564,6 +572,7 @@ class Executor:
             # Holding charge from the grid. Standby still blocks charging.
             mode, reason = (Mode.FREEZE_EXPORT if mode is Mode.STANDBY else Mode.AUTO), 'waiting for SoC'
         self._update_floor(mode)
+        self._update_kick(mode, sample, off_grid, now)
         power = None
         if active is not None and mode in POWERED_MODES:
             power = active.power_w if active.mode in POWERED_MODES else (active.power_w or STANDBY_TOP_UP_W)
@@ -583,7 +592,29 @@ class Executor:
         if mode is not self._effective or self._since is None:
             self._since = now
         self._effective, self._reason, self._power_applied = mode, reason, power
+        self._last_depth = settings['battery_discharge_depth']
         return settings
+
+    def _update_kick(self, mode: Mode, sample: Sample, off_grid: bool, now: datetime) -> None:
+        if self._kick_started is not None:
+            if (sample.battery_mode == BATTERY_DISCHARGING or off_grid or mode is not Mode.AUTO
+                    or now >= self._kick_started + KICK_TIMEOUT):
+                logger.info(f'Discharge kick ended (battery_mode {sample.battery_mode}, mode {mode.value})')
+                self._kick_started = None
+            return
+        if self._kick_from is None:
+            return
+        if self._kick_armed_at is None:
+            self._kick_armed_at = now
+        if sample.battery_mode == BATTERY_DISCHARGING or now >= self._kick_armed_at + KICK_TIMEOUT:
+            self._kick_from = None  # not blocked, or the chance has passed
+            return
+        soc = sample.soc
+        if (not off_grid and mode is Mode.AUTO and sample.battery_mode == BATTERY_STANDBY and soc is not None
+                and self.effective_min_soc < soc < self._kick_from + INVERTER_RESUME_MARGIN):
+            logger.info(f'Discharge kick: minimum SoC 0 until the battery discharges (SoC {soc}, '
+                        f'stopped at {self._kick_from}, new minimum {self.effective_min_soc})')
+            self._kick_started, self._kick_from = now, None
 
     def _guarded(self, mode: Mode, settings: dict) -> dict:
         held = self._config.transition_power_w or MIN_POWER_W
@@ -773,7 +804,7 @@ class Executor:
     def _settings(self, mode: Mode, power: Optional[int]) -> dict:
         c, d, m = self._config.charge_current_a, self._config.discharge_current_a, self.effective_min_soc
         ems, limit, charge_a, depth = {
-            Mode.AUTO: (EMS_AUTO, 0, c, m),
+            Mode.AUTO: (EMS_AUTO, 0, c, 0 if self._kick_started is not None else m),
             Mode.CHARGE: (EMS_CHARGE_BATTERY, power, c, m),
             Mode.EXPORT: (EMS_DISCHARGE_PV, power, c, m),
             Mode.FREEZE_CHARGE: (EMS_AUTO, 0, c, self._floor),
@@ -816,6 +847,7 @@ class Executor:
             'freeze_floor': self._floor,
             'export_floor': self._export_floor,
             'transition_guard': self._guard_until is not None,
+            'discharge_kick': self._kick_started is not None,
         }
 
 

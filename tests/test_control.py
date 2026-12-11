@@ -1237,3 +1237,74 @@ class FloorWarningsTest(unittest.TestCase):
                           'reserve 8% is below the minimum SoC 12% (it has no effect)',
                           'discharge may stay blocked until SoC reaches 17% (the inverter resumes 5 points '
                           'above its minimum SoC after a freeze)'])
+
+
+def B(soc, battery_mode):
+    return control.Sample(soc=soc, battery_mode=battery_mode)
+
+
+class ExecutorDischargeKickTest(unittest.TestCase):
+    def _blocked(self):
+        ex = control.Executor(CFG)  # normal minimum 14
+        ex.tick(B(16, 1), at(0))
+        return ex
+
+    def test_lowered_minimum_kicks_until_discharging(self):
+        ex = self._blocked()
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        self.assertEqual(ex.tick(B(16, 1), at(1))['battery_discharge_depth'], 0)
+        self.assertTrue(ex.snapshot(at(1))['discharge_kick'])
+        self.assertEqual(ex.tick(B(16, 2), at(20))['battery_discharge_depth'], 9)
+        self.assertFalse(ex.snapshot(at(20))['discharge_kick'])
+
+    def test_kick_gives_up_after_two_minutes(self):
+        ex = self._blocked()
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        ex.tick(B(16, 1), at(1))
+        self.assertEqual(ex.tick(B(16, 1), at(122))['battery_discharge_depth'], 9)
+
+    def test_no_kick_when_already_discharging_or_soc_clear_of_the_margin_or_mode_unknown(self):
+        for sample in (B(16, 2), B(40, 1), B(8, 1), B(16, None), B(16, 3)):
+            ex = control.Executor(CFG)
+            ex.tick(sample, at(0))
+            ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+            self.assertEqual(ex.tick(sample, at(1))['battery_discharge_depth'], 9, sample)
+
+    def test_no_kick_outside_auto_but_on_the_first_auto_tick_within_two_minutes(self):
+        ex = self._blocked()
+        ex.submit(Command(Mode.CHARGE, 2000, None, 'p', at(5)))
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        self.assertEqual(ex.tick(B(16, 1), at(1))['battery_discharge_depth'], 9)
+        self.assertEqual(ex.tick(B(16, 1), at(6))['battery_discharge_depth'], 0)  # command expired: auto
+
+    def test_armed_kick_lapses_after_two_minutes(self):
+        ex = self._blocked()
+        ex.submit(Command(Mode.CHARGE, 2000, None, 'p', at(200)))
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        ex.tick(B(16, 1), at(1))
+        ex.submit(Command(Mode.AUTO, None, None, 'p'))
+        self.assertEqual(ex.tick(B(16, 1), at(130))['battery_discharge_depth'], 9)
+
+    def test_no_kick_off_grid(self):
+        ex = self._blocked()
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        sample = control.Sample(soc=16, off_grid=True, battery_mode=1)
+        ex.tick(sample, at(1))
+        self.assertFalse(ex.snapshot(at(1))['discharge_kick'])
+
+    def test_same_values_resent_does_not_kick_again(self):
+        ex = self._blocked()
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        ex.tick(B(16, 2), at(1))
+        ex.set_floor_override(control.FloorOverride(9, None, at(3700)))
+        self.assertEqual(ex.tick(B(16, 1), at(2))['battery_discharge_depth'], 9)
+
+    def test_restored_override_does_not_kick(self):
+        ex = control.Executor(CFG)
+        ex.restore({'floors': control.floor_to_dict(control.FloorOverride(9, None, at(600)))}, at(0))
+        self.assertEqual(ex.tick(B(16, 1), at(0))['battery_discharge_depth'], 9)
+        self.assertEqual(ex.tick(B(16, 1), at(1))['battery_discharge_depth'], 9)
+
+    def test_battery_mode_from_runtime(self):
+        self.assertEqual(control.Sample.from_runtime({'battery_mode': 2}).battery_mode, 2)
+        self.assertIsNone(control.Sample.from_runtime({}).battery_mode)
