@@ -57,8 +57,10 @@ must not take the mode away from the planner.
   - MQTT: `goodwe/control/floors/set`, JSON `{"min_soc": 6, "reserve": 6, "duration_min": 60}`,
     empty payload clears. Not retained by the publisher (a retained message would re-apply after
     expiry on reconnect); the restart case is covered by the state file.
-  - Control state: `floor_override: {min_soc, reserve, until}` or null, plus `min_soc` and
-    `reserve_soc` showing the effective values (`reserve_soc` already exists).
+  - Control state: `floor_override: {min_soc, reserve, until}` or null, plus
+    `effective_min_soc` and `effective_reserve_soc`. `reserve_soc` keeps meaning the planner's
+    reserve: HA's reserve entity reads it back, and showing the override there would make the
+    planner re-send its value on every plan.
   - Dashboard Battery control panel: a "Floors" row: min SoC, reserve, duration, Apply, Clear,
     and the end time while active (`formatUntil`).
 - **Docs:** `MQTT_TOPICS.md` (new topic, state fields), `CHANGELOG.md`.
