@@ -766,7 +766,7 @@ class ComputeWarningsTest(unittest.TestCase):
         w = control.compute_warnings({'soc_upper_limit': 90, 'work_mode': 0}, [True, False, True, False], 8, 3)
         self.assertEqual(w, ['soc_upper_limit is 90 (expected 100)', 'work_mode changed from 3 to 0',
                              'eco slot 1 is enabled', 'eco slot 3 is enabled',
-                             'reserve 8% is below 10% (near the BMS floor, SoC is unreliable there)'])
+                             'reserve 8% is below 9% (near the BMS floor, SoC is unreliable there)'])
 
     def test_no_warnings(self):
         self.assertEqual(control.compute_warnings({'soc_upper_limit': 100, 'work_mode': 3}, [False] * 4, 25, 3), [])
@@ -1098,3 +1098,142 @@ class ExecutorTransitionGuardTest(unittest.TestCase):
         self.assertEqual((cfg.transition_guard_s, cfg.transition_via, cfg.transition_floor_offset), (20, 'export', 5))
         with self.assertRaises(ValueError):
             control.config_from_env({**base, 'CONTROL_TRANSITION_VIA': 'auto'})
+
+
+class FloorOverrideTest(unittest.TestCase):
+    def test_make_from_form_values(self):
+        fo = control.make_floor_override('6', '', '30', NOW)
+        self.assertEqual(fo, control.FloorOverride(6, None, NOW + timedelta(minutes=30)))
+
+    def test_make_rejections(self):
+        for args in (('', '', '30'), ('101', '', '30'), ('6', '', '0'), ('6', '', '721'), ('x', '', '30'),
+                     ('6', '-1', '30')):
+            with self.assertRaises(control.CommandError, msg=args):
+                control.make_floor_override(*args, NOW)
+
+    def test_parse_json_and_empty_clears(self):
+        fo = control.parse_floor_override(b'{"min_soc": 9, "reserve": 9, "duration_min": 60}', NOW)
+        self.assertEqual(fo, control.FloorOverride(9, 9, NOW + timedelta(minutes=60)))
+        self.assertIsNone(control.parse_floor_override(b'', NOW))
+        self.assertIsNone(control.parse_floor_override(b'  ', NOW))
+        for bad in (b'nope', b'[1]', b'{"duration_min": 60}', b'{"min_soc": 5}', b'{"min_soc": true, "duration_min": 5}',
+                    b'{"min_soc": "5", "duration_min": 5}'):
+            with self.assertRaises(control.CommandError, msg=bad):
+                control.parse_floor_override(bad, NOW)
+
+    def test_dict_round_trip(self):
+        fo = control.FloorOverride(6, None, NOW + timedelta(minutes=5))
+        self.assertEqual(control.floor_from_dict(control.floor_to_dict(fo)), fo)
+
+
+class ExecutorFloorOverrideTest(unittest.TestCase):
+    def test_min_soc_override_is_written_and_expires(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, None, at(60)))
+        self.assertEqual(ex.tick(S(50), at(0))['battery_discharge_depth'], 6)
+        self.assertEqual(ex.tick(S(50), at(61))['battery_discharge_depth'], 14)
+        self.assertIsNone(ex.snapshot(at(61))['floor_override'])
+
+    def test_snapshot_fields(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(12)
+        self.assertEqual(ex.snapshot(at(0))['effective_min_soc'], 14)
+        ex.set_floor_override(control.FloorOverride(6, None, at(60)))
+        ex.tick(S(50), at(0))
+        snap = ex.snapshot(at(0))
+        self.assertEqual(snap['floor_override'], {'min_soc': 6, 'reserve': None, 'until': at(60).isoformat()})
+        self.assertEqual((snap['effective_min_soc'], snap['effective_reserve_soc'], snap['reserve_soc']), (6, 12, 12))
+
+    def test_reserve_override_replaces_planner_reserve_until_cleared(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(25)
+        ex.set_floor_override(control.FloorOverride(None, 10, at(600)))
+        ex.tick(S(20), at(0))
+        self.assertEqual(ex.tick(S(20), at(40))['battery_discharge_depth'], 14)  # 20 > 10: no reserve freeze
+        snap = ex.snapshot(at(40))
+        self.assertEqual((snap['reserve_soc'], snap['effective_reserve_soc'], snap['effective_min_soc']), (25, 10, 14))
+        ex.clear_floor_override()
+        ex.tick(S(20), at(41))
+        self.assertEqual(ex.tick(S(20), at(72))['battery_discharge_depth'], 20)  # planner's 25 applies again
+
+    def test_planner_reserve_change_keeps_a_latch_held_by_the_override_reserve(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(25)
+        ex.set_floor_override(control.FloorOverride(None, 20, at(600)))
+        for t in range(3):
+            ex.tick(S(20), at(t))  # the freeze floor needs MIN_FLOOR_SAMPLES readings
+        self.assertEqual(ex.tick(S(20), at(31))['battery_discharge_depth'], 20)
+        self.assertEqual(ex.snapshot(at(31))['reason'], 'reserve')
+        ex.set_reserve(30)  # effective reserve still 20
+        self.assertEqual(ex.tick(S(20), at(32))['battery_discharge_depth'], 20)
+        self.assertEqual(ex.snapshot(at(32))['reason'], 'reserve')
+
+    def test_freeze_charge_floor_uses_effective_minimum(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, None, at(600)))
+        ex.submit(Command(Mode.FREEZE_CHARGE, None, None, 'p', at(300)))
+        for t in range(4):
+            depth = ex.tick(S(8), at(t))['battery_discharge_depth']
+        self.assertEqual(depth, 8)  # max(6, 8), not max(14, 8)
+
+    def test_freeze_export_floor_follows_a_minimum_change(self):
+        ex = control.Executor(CFG)
+        ex.submit(Command(Mode.FREEZE_EXPORT, None, None, 'p', at(300)))
+        self.assertEqual(ex.tick(S(40), at(0))['battery_discharge_depth'], 14)
+        ex.set_floor_override(control.FloorOverride(6, None, at(600)))
+        self.assertEqual(ex.tick(S(40), at(1))['battery_discharge_depth'], 6)
+
+    def test_ending_below_the_normal_minimum_holds_at_the_soc(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, None, at(60)))
+        for t in range(4):
+            ex.tick(S(8), at(t))
+        self.assertEqual(ex.tick(S(8), at(61))['battery_discharge_depth'], 8)  # not 14 above the SoC
+        self.assertEqual(ex.snapshot(at(61))['effective_min_soc'], 8)
+        for t in range(62, 100):
+            depth = ex.tick(S(14), at(t))['battery_discharge_depth']
+        self.assertEqual(depth, 14)
+
+    def test_cleared_while_below_never_drops_the_floor_under_the_override(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(9, None, at(600)))
+        for t in range(4):
+            ex.tick(S(7), at(t))  # SoC fell below the override minimum (inverter at its floor)
+        ex.clear_floor_override()
+        self.assertEqual(ex.tick(S(7), at(5))['battery_discharge_depth'], 9)
+
+    def test_persistence_round_trip_and_stale_skipped(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, 6, at(600)))
+        saved = ex.persistent_state()
+        fresh = control.Executor(CFG)
+        self.assertEqual(fresh.restore(saved, at(10)), ['floors min_soc 6 reserve 6 until ' + at(600).isoformat()])
+        self.assertEqual(fresh.effective_min_soc, 6)
+        stale = control.Executor(CFG)
+        self.assertEqual(stale.restore(saved, at(601)), [])
+        self.assertEqual(stale.effective_min_soc, 14)
+
+    def test_restore_keeps_a_live_override_and_skips_a_malformed_entry(self):
+        live = control.Executor(CFG)
+        live.set_floor_override(control.FloorOverride(9, None, at(60)))
+        self.assertEqual(live.restore({'floors': control.floor_to_dict(control.FloorOverride(6, 6, at(600)))}, at(1)), [])
+        self.assertEqual(live.effective_min_soc, 9)
+        ex = control.Executor(CFG)
+        cmd = Command(Mode.FREEZE_EXPORT, None, None, 'p', at(300))
+        restored = ex.restore({'command': control.command_to_dict(cmd), 'floors': {'bad': 1}}, at(1))
+        self.assertEqual(len(restored), 1)
+        self.assertEqual(ex.effective_min_soc, 14)
+
+
+class FloorWarningsTest(unittest.TestCase):
+    def test_reserve_below_min_soc_warning(self):
+        self.assertEqual(control.compute_warnings({}, None, 9, None, min_soc=12),
+                         ['reserve 9% is below the minimum SoC 12% (it has no effect)'])
+        self.assertEqual(control.compute_warnings({}, None, 9, None, min_soc=9), [])
+
+    def test_order(self):
+        self.assertEqual(control.compute_warnings({}, None, 8, None, min_soc_hold=12, min_soc=12),
+                         ['reserve 8% is below 9% (near the BMS floor, SoC is unreliable there)',
+                          'reserve 8% is below the minimum SoC 12% (it has no effect)',
+                          'discharge may stay blocked until SoC reaches 17% (the inverter resumes 5 points '
+                          'above its minimum SoC after a freeze)'])
