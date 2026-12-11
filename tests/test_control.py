@@ -1194,13 +1194,49 @@ class ExecutorFloorOverrideTest(unittest.TestCase):
             depth = ex.tick(S(14), at(t))['battery_discharge_depth']
         self.assertEqual(depth, 14)
 
-    def test_cleared_while_below_never_drops_the_floor_under_the_override(self):
+    def test_cleared_with_soc_below_the_override_minimum_holds_at_the_soc(self):
         ex = control.Executor(CFG)
         ex.set_floor_override(control.FloorOverride(9, None, at(600)))
         for t in range(4):
-            ex.tick(S(7), at(t))  # SoC fell below the override minimum (inverter at its floor)
+            ex.tick(S(7), at(t))  # SoC below the override minimum (e.g. after off-grid)
         ex.clear_floor_override()
-        self.assertEqual(ex.tick(S(7), at(5))['battery_discharge_depth'], 9)
+        self.assertEqual(ex.tick(S(7), at(5))['battery_discharge_depth'], 7)  # never above the SoC
+
+    def _in_restore_tail(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, None, at(60)))
+        for t in range(4):
+            ex.tick(S(8), at(t))
+        self.assertEqual(ex.tick(S(8), at(61))['battery_discharge_depth'], 8)
+        return ex
+
+    def test_reserve_only_override_keeps_the_restore_floor(self):
+        ex = self._in_restore_tail()
+        ex.set_floor_override(control.FloorOverride(None, 5, at(600)))
+        self.assertEqual(ex.tick(S(8), at(62))['battery_discharge_depth'], 8)
+
+    def test_restore_floor_survives_a_restart(self):
+        saved = self._in_restore_tail().persistent_state()
+        ex = control.Executor(CFG)
+        ex.restore(saved, at(62))
+        for t in range(62, 66):
+            self.assertEqual(ex.tick(S(8), at(t))['battery_discharge_depth'], 8)
+
+    def test_override_that_expired_while_down_holds_at_the_soc(self):
+        ex = control.Executor(CFG)
+        ex.set_floor_override(control.FloorOverride(6, None, at(60)))
+        saved = ex.persistent_state()
+        fresh = control.Executor(CFG)
+        self.assertEqual(fresh.restore(saved, at(100)), [])
+        self.assertEqual(fresh.tick(S(8), at(100))['battery_discharge_depth'], 6)  # the last floor until SoC is known
+        for t in range(101, 104):
+            depth = fresh.tick(S(8), at(t))['battery_discharge_depth']
+        self.assertEqual(depth, 8)
+        normal = control.Executor(CFG)
+        normal.restore(saved, at(100))
+        for t in range(100, 104):
+            depth = normal.tick(S(50), at(t))['battery_discharge_depth']
+        self.assertEqual(depth, 14)
 
     def test_persistence_round_trip_and_stale_skipped(self):
         ex = control.Executor(CFG)
@@ -1211,6 +1247,9 @@ class ExecutorFloorOverrideTest(unittest.TestCase):
         self.assertEqual(fresh.effective_min_soc, 6)
         stale = control.Executor(CFG)
         self.assertEqual(stale.restore(saved, at(601)), [])
+        self.assertIsNone(stale.floor_override)
+        for t in range(601, 605):
+            stale.tick(S(50), at(t))
         self.assertEqual(stale.effective_min_soc, 14)
 
     def test_restore_keeps_a_live_override_and_skips_a_malformed_entry(self):
@@ -1298,6 +1337,14 @@ class ExecutorDischargeKickTest(unittest.TestCase):
         ex.tick(B(16, 2), at(1))
         ex.set_floor_override(control.FloorOverride(9, None, at(3700)))
         self.assertEqual(ex.tick(B(16, 1), at(2))['battery_discharge_depth'], 9)
+
+    def test_raising_the_minimum_ends_a_running_kick(self):
+        ex = self._blocked()
+        ex.set_floor_override(control.FloorOverride(9, None, at(3600)))
+        self.assertEqual(ex.tick(B(16, 1), at(1))['battery_discharge_depth'], 0)
+        ex.clear_floor_override()
+        self.assertEqual(ex.tick(B(16, 1), at(2))['battery_discharge_depth'], 14)
+        self.assertFalse(ex.snapshot(at(2))['discharge_kick'])
 
     def test_restored_override_does_not_kick(self):
         ex = control.Executor(CFG)

@@ -281,7 +281,8 @@ override.
   one + 5) the executor writes 0 until the battery discharges (`battery_mode` 2) or 2 min pass, then the new
   minimum (`discharge_kick: true` meanwhile).
 - **Ending below the normal minimum:** the minimum is held at the SoC (never above it, DoD holding would
-  charge from the grid) until the SoC reaches `CONTROL_MIN_SOC`; `effective_min_soc` shows it.
+  charge from the grid) until the SoC reaches `CONTROL_MIN_SOC`; `effective_min_soc` shows it. Also across a
+  restart, and when the override ended while the process was stopped; a reserve-only override keeps it.
 
 ## `control/state` (retained, on change and every 10 s)
 

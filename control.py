@@ -407,6 +407,7 @@ class Executor:
         # After an override ends below the normal minimum: hold the minimum at
         # the SoC (never above it, DoD Holding would charge from the grid).
         self._restore_floor: Optional[int] = None
+        self._restore_check = False  # re-evaluate the restore floor once the SoC is known
         # Discharge kick: after the minimum drops, the inverter stays idle until
         # SoC >= old minimum + INVERTER_RESUME_MARGIN; writing 0 restarts it.
         self._last_depth: Optional[int] = None  # last desired battery_discharge_depth
@@ -445,7 +446,8 @@ class Executor:
         """What survives a restart: the MQTT command, dashboard override and floor override."""
         return {'command': None if self._command is None else command_to_dict(self._command),
                 'override': None if self._override is None else command_to_dict(self._override),
-                'floors': None if self._floor_override is None else floor_to_dict(self._floor_override)}
+                'floors': None if self._floor_override is None else floor_to_dict(self._floor_override),
+                'restore_floor': self._restore_floor}
 
     def restore(self, state: Mapping[str, Any], now: datetime) -> List[str]:
         """Put back a saved command/override that is still valid. Expired ones,
@@ -466,6 +468,7 @@ class Executor:
                 self.set_override(override)
                 restored.append(f'override {override.mode.value} until {override.expires_at.isoformat()}')
         floors = state.get('floors')
+        interim = None  # the lowered minimum in force when the process stopped
         if floors is not None and self._floor_override is None:
             try:
                 fo = floor_from_dict(floors)
@@ -475,6 +478,14 @@ class Executor:
                 if now < fo.expires_at <= now + OVERRIDE_MAX:
                     self._floor_override = fo  # no kick, no restore floor: as if never interrupted
                     restored.append(f'floors min_soc {fo.min_soc} reserve {fo.reserve} until {fo.expires_at.isoformat()}')
+                elif fo.expires_at <= now:
+                    interim = fo.min_soc  # ended while stopped
+        saved_restore = state.get('restore_floor')
+        if isinstance(saved_restore, int) and not isinstance(saved_restore, bool):
+            interim = saved_restore
+        if interim is not None and 0 <= interim < self._config.min_soc and self._restore_floor is None:
+            # Until the SoC is known: the last lowered minimum, then never above the SoC.
+            self._restore_floor, self._restore_check = int(interim), True
         return restored
 
     def set_reserve(self, soc: Optional[int]) -> None:
@@ -526,12 +537,18 @@ class Executor:
 
     def _change_floors(self, fo: Optional[FloorOverride]) -> None:
         before_min, before_reserve = self.effective_min_soc, self.effective_reserve
-        self._restore_floor = None
-        if fo is None and self._soc_window:
-            soc, normal = int(self._steady_soc()), self._config.min_soc
-            if soc < normal:
-                self._restore_floor = min(normal, max(before_min, soc))
+        self._restore_floor, self._restore_check = None, False
+        if (fo is None or fo.min_soc is None) and before_min < self._config.min_soc:
+            # Back towards the normal minimum from a lowered one: never above the SoC.
+            if self._soc_window:
+                soc = int(self._steady_soc())
+                if soc < self._config.min_soc:
+                    self._restore_floor = soc
+            else:
+                self._restore_floor, self._restore_check = before_min, True
         self._floor_override = fo
+        if self.effective_min_soc > before_min:
+            self._kick_started = self._kick_from = None  # a raised minimum ends a kick
         if self.effective_reserve != before_reserve:
             self._reset_reserve_latch()
         if self.effective_min_soc < before_min and self._last_depth is not None:
@@ -556,9 +573,12 @@ class Executor:
             self._soc_window.popleft()
         if self._floor_override is not None and self._floor_override.expires_at <= now:
             self._change_floors(None)
-        if (self._restore_floor is not None and len(self._soc_window) >= MIN_FLOOR_SAMPLES
-                and self._steady_soc() >= self._config.min_soc):
-            self._restore_floor = None
+        if self._restore_floor is not None and len(self._soc_window) >= MIN_FLOOR_SAMPLES:
+            soc = int(self._steady_soc())
+            if soc >= self._config.min_soc:
+                self._restore_floor, self._restore_check = None, False
+            elif self._restore_check:
+                self._restore_floor, self._restore_check = soc, False
         active, reason = self._active(now)  # always: keeps expiry running off-grid too
         off_grid = self._update_off_grid(sample.off_grid, now)
         if off_grid:
