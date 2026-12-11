@@ -8,6 +8,15 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- Control: floor override - a timed minimum SoC and/or reserve from the
+  dashboard, `POST /control/floors` or MQTT `control/floors/set`, independent
+  of the mode override; restarts a discharge blocked by the inverter's 5-point
+  resume margin. State gains `floor_override`, `effective_min_soc`,
+  `effective_reserve_soc`, `discharge_kick` (`reserve_soc` unchanged). The
+  reserve warning threshold is now 9 %, and a reserve below the minimum SoC
+  is warned about (it has no effect) - set the planner's reserve to at least
+  `CONTROL_MIN_SOC` to keep it quiet.
+
 - BMS: per-module cell spread and temperature range (`modules` in
   `goodwe/bms`), shown under the dashboard's cell chart.
 - Control: new `standby` mode (no charging, no discharge; dashboard override

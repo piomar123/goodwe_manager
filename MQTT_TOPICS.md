@@ -265,18 +265,41 @@ Invalid commands are rejected (the current one stays) and reported in `control/s
 
 Integer SoC % software reserve; empty payload clears it. In `auto`, SoC at or below it (for 30 s) switches to `freeze_charge` until SoC is 2 points above. In `freeze_export` the on-grid minimum SoC is set to it instead (`export_floor` in the state; never above the SoC, set when the freeze starts or the reserve changes, not lowered as the SoC falls), so the battery stops covering the house at the reserve without charging from PV.
 
+## `control/floors/set` (subscribed; publish it *not* retained)
+
+Timed floor override, independent of the commands and of the dashboard mode override (the planner keeps
+the mode): `{"min_soc": 6, "reserve": 6, "duration_min": 60}`. Either value may be left out (at least one is
+needed), 0-100; duration 1-720 min. Empty payload clears it; invalid payloads are logged and ignored. While
+it runs, `min_soc` replaces `CONTROL_MIN_SOC` and `reserve` replaces the reserve from `control/reserve/set`
+(those messages are still stored and apply again afterwards). It survives a restart and ends on its own; a
+retained message would be re-applied, with a new expiry, on every reconnect. The dashboard and
+`POST /control/floors` (`min_soc`, `reserve`, `duration_min`) / `POST /control/floors/clear` set the same
+override.
+
+- **Discharge kick:** the inverter discharges again only 5 points above the minimum it stopped at, so after
+  the minimum is lowered (in `auto`, on-grid, battery in standby, SoC between the new minimum and the old
+  one + 5) the executor writes 0 until the battery discharges (`battery_mode` 2) or 2 min pass, then the new
+  minimum (`discharge_kick: true` meanwhile).
+- **Ending below the normal minimum:** the minimum is held at the SoC (never above it, DoD holding would
+  charge from the grid) until the SoC reaches `CONTROL_MIN_SOC`; `effective_min_soc` shows it.
+
 ## `control/state` (retained, on change and every 10 s)
 
 ```json
 {"mode": "charge", "effective_mode": "freeze_charge", "power_w": 3000, "power_applied_w": 3000,
  "power_clamped": false, "bms_charge_limit_w": 3420, "bms_discharge_limit_w": 3420, "target_soc": 80, "source": "predbat", "expires_at": "2026-09-26T15:10:00+02:00",
  "since": "2026-09-26T14:58:12+02:00", "override": null, "reserve_soc": 25, "reason": "target_soc reached",
+ "floor_override": null, "effective_min_soc": 14, "effective_reserve_soc": 25, "discharge_kick": false,
  "shadow": false, "off_grid": false, "freeze_floor": 80, "export_floor": null, "applied": true, "last_error": null, "warnings": [],
  "writes_today": 14,
  "registers": {"ems_mode": 1, "ems_power_limit": 0, "battery_charge_current": 19.0,
                "battery_discharge_current": 19.0, "battery_discharge_depth": 80, "soc_upper_limit": 100,
                "work_mode": 3}}
 ```
+
+`reserve_soc` is always the reserve from `control/reserve/set` (Home Assistant reads it back, so an override
+there would make the planner re-send its value); `effective_min_soc` / `effective_reserve_soc` are the floors
+in use, `floor_override` is `{"min_soc", "reserve", "until"}` while one runs.
 
 `applied` is true only when the last read-back of all five mode settings matches what `effective_mode` needs. `off_grid` is true during a grid outage (and 60 s after it), when everything is held at `auto`.
 
@@ -609,7 +632,7 @@ battery and inverter sizes, replace them with yours):
 (discharge down to the limit, then hold); an executor without that support
 ignores it and freezes at the current SoC.
 
-Predbat runtime settings (HA entities, not `apps.yaml`): `set_charge_freeze` and `set_export_freeze` on (expert mode), `set_reserve_enable` on, `set_reserve_min` ~12 (the executor warns below 10 %), `best_soc_min` ~15 % and `best_soc_keep` 20-25 % of 7.1 kWh (see the spec's "Predbat battery model" section; the BMS SoC resyncs around 22-18 %, so levels are a trade-off, not a hard limit), `set_charge_low_power` / `set_export_low_power` on. Keep `battery_rate_max` at the battery's representative rate (3600 W here) - `CONTROL_MAX_CHARGE_W` / `CONTROL_MAX_EXPORT_W` are only ceilings above it.
+Predbat runtime settings (HA entities, not `apps.yaml`): `set_charge_freeze` and `set_export_freeze` on (expert mode), `set_reserve_enable` on, `set_reserve_min` ~12 (the executor warns below 9 %, and when the reserve is below the minimum SoC), `best_soc_min` ~15 % and `best_soc_keep` 20-25 % of 7.1 kWh (see the spec's "Predbat battery model" section; the BMS SoC resyncs around 22-18 %, so levels are a trade-off, not a hard limit), `set_charge_low_power` / `set_export_low_power` on. Keep `battery_rate_max` at the battery's representative rate (3600 W here) - `CONTROL_MAX_CHARGE_W` / `CONTROL_MAX_EXPORT_W` are only ceilings above it.
 
 ## Failure behavior
 
