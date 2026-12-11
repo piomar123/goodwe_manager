@@ -373,3 +373,24 @@ git commit -m "dashboard: floor override row in the Battery control panel"
 git add MQTT_TOPICS.md CHANGELOG.md
 git commit -m "docs: floor override topic and state fields"
 ```
+
+---
+
+## Review amendments (fresh plan review, 2026-12-11) — these supersede the task text above
+
+- **C1 (Task 3):** also modify `tests/test_mqtt_bridge.py:323`: the expected subscription list gains `('goodwe/control/floors/set', 1)`. Drop the "if none exists" fallback.
+- **I1 (Task 1):** the `freeze_export` floor is re-set when `(effective_reserve, effective_min_soc)` changes (key the cache on both, not only the reserve). The `freeze_charge`/`standby` floor is *not* moved by a minimum change: it is a freeze at the SoC, and raising it above the SoC would make DoD holding charge from the grid. Test: an override set during `freeze_export` with no reserve changes the depth from 14 to 6.
+- **I2-I4 (Task 2, replaces the kick algorithm):** track `self._last_depth` = the last desired `battery_discharge_depth` (starts `None`: no kick on the first tick, so a restored override never kicks at startup). `set_floor_override` / `clear_floor_override` / expiry arm a pending kick (`self._kick_armed_at = now`, or the next tick's `now` when set outside `tick`) if the effective minimum changes. On each tick while armed: start the kick if on-grid, mode AUTO, `battery_mode == 1` (GoodWe standby; `None`/3 never start one) and `effective_min_soc < soc < self._last_depth + INVERTER_RESUME_MARGIN`; disarm after `KICK_TIMEOUT` without starting. A running kick ends on `battery_mode == 2`, off-grid, non-AUTO, or `KICK_TIMEOUT` after it started. Extra tests: a restored override does not kick; `battery_mode=None` does not kick; a drop on a `waiting for SoC`/non-AUTO tick kicks on the first AUTO tick within 2 min.
+- **I5:** AUTO only. Spec updated.
+- **I6:** accepted as is; the live box now runs reserve = minimum = 9, so the warning stays quiet there. CHANGELOG mentions it.
+- **I7 (Task 1):** `set_reserve` always stores the planner's value but resets the reserve latch/debounces only when `effective_reserve` changes. Test: with an override reserve active and latched, a new planner value keeps the latch.
+- **I8 (Task 1):** when an override ends (expiry or clear) and the steady SoC is below the normal minimum, keep `effective_min_soc = max(previous effective minimum, int(steady SoC))` (a "restore floor") until the steady SoC reaches the normal minimum or a new override is set; snapshot `effective_min_soc` shows it. Test: override 6 at SoC 8 expires -> depth 8, not 14; SoC 14 -> depth 14. Spec updated.
+- **M1:** "same override" = same `min_soc` and `reserve` (expiry may differ): update the expiry only, no kick, no latch reset. The test re-sends with a later `expires_at`.
+- **M2:** documented in `MQTT_TOPICS.md`: don't publish it retained (a retained one re-applies, with a new expiry, on every reconnect).
+- **M3:** `restore` restores floors only if no live floor override exists, in its own try/except (a malformed entry logs and is skipped without affecting command/override restore).
+- **M4:** values via the existing `_number` + `int()`; bools rejected (`isinstance(v, bool)` -> CommandError).
+- **M5:** warning order: the `RESERVE_WARN_BELOW` one, then reserve-below-minimum, then the `min_soc_hold` one.
+- **M6 (Task 5):** also `MQTT_TOPICS.md:612` (warning threshold 9), README lines describing `CONTROL_MIN_SOC` as the only way, and `docs/battery-panels-harness.html` mock state (new fields).
+- **M7 (Task 4):** export `floorsText` from `ControlCalc`; call `renderFloors(c)` from `renderControl`.
+- **M8 (Task 3):** `ControlRoutesDisabledTest` expects 404 for both new routes.
+- **M9:** the local venv is Python 3.9: no `X | None`, no `match`.

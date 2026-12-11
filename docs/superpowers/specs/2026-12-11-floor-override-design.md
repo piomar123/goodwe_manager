@@ -48,8 +48,11 @@ must not take the mode away from the planner.
   its minimum. When the effective minimum drops (override set, or expired to a lower value) and
   `effective_min_soc < SoC < previous_min + INVERTER_RESUME_MARGIN`, and the battery is idle, the
   executor writes 0 as the minimum until the battery discharges (or 2 min pass), then the
-  effective minimum. Only in modes where the minimum is the plain floor (auto, charge, export,
-  not the freezes, whose floor follows the SoC). Each kick is logged.
+  effective minimum. Only in auto (charge doesn't discharge, export forces it through the EMS,
+  the freezes' floor follows the SoC), on-grid, with the battery in standby. Each kick is logged.
+- **Ending below the normal minimum:** if the SoC is below the normal minimum when the override
+  ends, the minimum is held at the SoC (never above it: DoD holding would charge from the grid)
+  until the SoC reaches the normal minimum.
 - **Warning:** `RESERVE_WARN_BELOW` 10 -> 9, also for an override's values. A reserve below the
   effective minimum gets a warning ("reserve below the minimum SoC has no effect").
 - **Interfaces:**
