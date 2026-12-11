@@ -170,7 +170,8 @@ would do in `control/state` but never writes; `on` writes to the inverter.
 `CONTROL_CHARGE_CURRENT_A`, `CONTROL_DISCHARGE_CURRENT_A` and
 `CONTROL_MIN_SOC` are your normal battery current limits and on-grid
 minimum SoC - required when not `off`, and restored whenever the battery
-isn't frozen.
+isn't frozen. For a temporary change use a floor override (dashboard, or
+`control/floors/set` in [MQTT_TOPICS.md](MQTT_TOPICS.md)) instead of editing `.env`.
 
 | Predbat status | Mode | Inverter settings written | What the inverter does (measured on a GW8KN-ET) |
 |---|---|---|---|
@@ -196,7 +197,7 @@ keeps the last mode.
 
 Before `on`: disable the eco mode slots (they still act in `auto`; enabled
 ones show up as warnings), and while control is on, change the on-grid
-minimum SoC through `CONTROL_MIN_SOC`, not SolarGo - the executor rewrites
+minimum SoC through `CONTROL_MIN_SOC` or a floor override, not SolarGo - the executor rewrites
 it. To change other settings in SolarGo, set a dashboard override to `auto`
 first, otherwise an active command is re-applied within ~10 s.
 
