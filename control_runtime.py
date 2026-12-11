@@ -12,7 +12,8 @@ import time
 from datetime import date, datetime
 from typing import Callable, Optional
 
-from control import Command, CommandError, ControlConfig, Executor, Sample, compute_warnings, parse_command
+from control import (Command, CommandError, ControlConfig, Executor, FloorOverride, Sample, compute_warnings,
+                     parse_command, parse_floor_override)
 from control_io import ControlWriter
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,24 @@ class ControlRuntime:
                 logger.warning(f'Ignored reserve {value}: outside 0-100')
                 return
             self.executor.set_reserve(value)
+        elif topic_suffix == 'control/floors/set':
+            try:
+                fo = parse_floor_override(payload, self._now())
+            except CommandError as e:
+                logger.warning(f'Rejected floor override: {e}')
+                return
+            if fo is None:
+                self.clear_floor_override()
+            else:
+                self.set_floor_override(fo)
+
+    def set_floor_override(self, fo: FloorOverride) -> None:
+        logger.info(f'Floor override: min SoC {fo.min_soc}, reserve {fo.reserve} until {fo.expires_at.isoformat()}')
+        self.executor.set_floor_override(fo)
+
+    def clear_floor_override(self) -> None:
+        logger.info('Floor override cleared')
+        self.executor.clear_floor_override()
 
     def set_override(self, cmd: Command) -> None:
         self.executor.set_override(cmd)
@@ -189,8 +208,10 @@ class ControlRuntime:
             'applied': writer.applied(desired) if writer is not None else False,
             'registers': readback,
             'last_error': (writer.last_error if writer is not None else None) or snap['command_error'],
-            'warnings': compute_warnings(readback, self._eco_enabled, self.executor.reserve, self._initial_work_mode,
-                                         self._config.min_soc if self.executor.min_soc_hold else None),
+            'warnings': compute_warnings(readback, self._eco_enabled, self.executor.effective_reserve,
+                                         self._initial_work_mode,
+                                         self.executor.effective_min_soc if self.executor.min_soc_hold else None,
+                                         min_soc=self.executor.effective_min_soc),
             'writes_today': writer.writes_today if writer is not None else 0,
         })
         return state

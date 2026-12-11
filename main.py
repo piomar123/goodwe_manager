@@ -897,6 +897,23 @@ def clear_control_override():
     return _run_control_call(control_runtime_instance.clear_override)
 
 
+@app.post('/control/floors')
+def set_control_floors():
+    _require_control()
+    try:
+        fo = control.make_floor_override(request.form.get('min_soc'), request.form.get('reserve'),
+                                         request.form.get('duration_min'), datetime.now().astimezone())
+    except control.CommandError as e:
+        return flask.Response(f'Invalid floor override: {e}', status=400)
+    return _run_control_call(control_runtime_instance.set_floor_override, fo)
+
+
+@app.post('/control/floors/clear')
+def clear_control_floors():
+    _require_control()
+    return _run_control_call(control_runtime_instance.clear_floor_override)
+
+
 @app.get('/prices')
 def get_prices():
     date_param = request.args.get('date', default='t')

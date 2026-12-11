@@ -19,7 +19,7 @@ import aiomqtt
 
 logger = logging.getLogger(__name__)
 
-CONTROL_TOPICS = ('control/set', 'control/reserve/set')
+CONTROL_TOPICS = ('control/set', 'control/reserve/set', 'control/floors/set')
 
 
 class MqttBridge:
