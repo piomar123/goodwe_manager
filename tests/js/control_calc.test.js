@@ -56,3 +56,19 @@ test('hasCommand is false only for auto without a source', () => {
   assert.equal(hasCommand({ mode: 'auto', source: 'predbat' }), true);
   assert.equal(hasCommand({ mode: 'charge', source: 'predbat' }), true);
 });
+
+const { floorsText, floorsLine } = require('../../static/js/control-calc.js');
+
+test('floorsText lists only the overridden floors', () => {
+  assert.equal(floorsText({ min_soc: 6, reserve: 6 }), 'min SoC 6% · reserve 6%');
+  assert.equal(floorsText({ min_soc: 9, reserve: null }), 'min SoC 9%');
+  assert.equal(floorsText({ min_soc: null, reserve: 12 }), 'reserve 12%');
+});
+
+test('floorsLine shows the floors in use and the planner reserve when it differs', () => {
+  assert.equal(floorsLine({ effective_min_soc: 9, effective_reserve_soc: 9, reserve_soc: 9 }), 'Min SoC 9 % · Reserve 9 %');
+  assert.equal(floorsLine({ effective_min_soc: 6, effective_reserve_soc: 6, reserve_soc: 9 }),
+    'Min SoC 6 % · Reserve 6 % (planner 9 %)');
+  assert.equal(floorsLine({ effective_min_soc: 9, effective_reserve_soc: null, reserve_soc: null }), 'Min SoC 9 % · Reserve not set');
+  assert.equal(floorsLine({ reserve_soc: 12 }), 'Reserve 12 %');  // older state without the effective fields
+});

@@ -66,6 +66,15 @@
     text('control-override-rel', until[1]);
   }
 
+  function renderFloors(c) {
+    var fo = c.floor_override;
+    byId('control-floors-box').hidden = !fo;
+    if (!fo) return;
+    var until = splitUntil(fo.until);
+    text('control-floors', K.floorsText(fo) + (until[0] ? ' · ' + until[0] : ''));
+    text('control-floors-rel', until[1]);
+  }
+
   function renderCommand(c) {
     var overridden = !!c.override && K.hasCommand(c);  // nothing to strike through otherwise
     byId('control-command-line').className = overridden ? 'cmd-inactive' : '';
@@ -85,12 +94,13 @@
     text('control-reason', c.reason ? '(' + c.reason + ')' : '');
     byId('control-shadow').style.display = c.shadow ? '' : 'none';
     renderOverride(c);
+    renderFloors(c);
     renderCommand(c);
     var applied = byId('control-applied');
     applied.textContent = c.applied ? 'yes' : 'no';
     applied.className = 'badge ' + (c.applied ? 'bg-success' : 'bg-danger');
     text('control-error', c.last_error || '');
-    text('control-reserve', c.reserve_soc != null ? c.reserve_soc + ' %' : 'not set');
+    text('control-reserve', K.floorsLine(c) + (c.discharge_kick ? ' · restarting discharge' : ''));
     text('control-warnings', (c.warnings || []).map(function (w) { return '⚠ ' + w; }).join(' · '));
     renderSettings(c);
   };

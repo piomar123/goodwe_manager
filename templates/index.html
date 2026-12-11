@@ -114,15 +114,22 @@
             <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear override</button>
           </form>
         </div>
+        <div id="control-floors-box" class="override-box flex-wrap align-items-center gap-2 my-1" hidden>
+          <span><i class="bi bi-arrow-down-up ov-label"></i> <span class="ov-label">Floors:</span>
+            <span id="control-floors"></span> <span id="control-floors-rel" class="text-warning"></span></span>
+          <form class="ms-auto" method="post" action="/control/floors/clear">
+            <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear floors</button>
+          </form>
+        </div>
         <div id="control-command-line">Command: <span class="cmd-value"><span id="control-command"></span><span
           id="control-command-until"></span></span> <span id="control-command-rel" class="text-muted"></span>
           <small id="control-command-note"></small></div>
         <div>Applied: <span id="control-applied" class="badge"></span> <span id="control-error" class="text-danger"></span>
-          · Reserve: <span id="control-reserve"></span></div>
+          · <span id="control-reserve"></span></div>
         <div id="control-warnings" class="text-warning"></div>
         <div id="control-settings" class="settings-grid mt-2"></div>
         <details class="mt-2">
-          <summary class="text-muted small">Manual override</summary>
+          <summary class="text-muted small">Manual override and floors</summary>
         <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/override">
           <div class="col-12">
             <select class="form-select form-select-sm" name="mode">
@@ -140,6 +147,13 @@
           <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
             min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
           <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Override</button></div>
+        </form>
+        <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/floors">
+          <div class="col-12"><input class="form-control form-control-sm" name="min_soc" type="number" min="0" max="100" placeholder="min SoC %"></div>
+          <div class="col-12"><input class="form-control form-control-sm" name="reserve" type="number" min="0" max="100" placeholder="reserve %"></div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
+            min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
+          <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Set floors</button></div>
         </form>
         </details>
       </div>

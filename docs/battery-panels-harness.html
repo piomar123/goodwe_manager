@@ -3,7 +3,7 @@
      Serve the repo root (python3 -m http.server) and open
      /docs/battery-panels-harness.html; ?sample=2 shows a 2-module sample without
      cell temperatures, ?scale=rel clicks "relative", ?control=plain shows a command
-     without an override. SAMPLE = a 4-module BMS sample near the top of a charge, modules from bms_poller.module_stats. -->
+     without an override or floor override. SAMPLE = a 4-module BMS sample near the top of a charge, modules from bms_poller.module_stats. -->
 <html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
@@ -31,6 +31,62 @@
         <div class="bms-legend mt-1">Each bar is one cell (lowest <span style="color: #d9534f">red</span>, highest
           <span style="color: #2e8b57">green</span>); the dashed line separates modules. Each coloured block is one
           BMS temperature sensor (4 per module: cells 1–7, 8–15, 16–22, 23–30). Updated once a minute.</div>
+      </div>
+    </div>
+  <hr class="my-4">
+    <div class="row" id="control-panel" style="display: none">
+      <div class="col">
+        <h4>Battery control <span id="control-shadow" class="badge bg-secondary" style="display: none">shadow</span></h4>
+        <div>Mode: <b id="control-effective"></b> <span id="control-reason" class="text-muted"></span></div>
+        <div id="control-override-box" class="override-box flex-wrap align-items-center gap-2 my-1" hidden>
+          <span><i class="bi bi-hand-index-thumb ov-label"></i> <span class="ov-label">Override:</span>
+            <span id="control-override"></span> <span id="control-override-rel" class="text-warning"></span></span>
+          <form id="control-override-clear" class="ms-auto" method="post" action="/control/override/clear">
+            <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear override</button>
+          </form>
+        </div>
+        <div id="control-floors-box" class="override-box flex-wrap align-items-center gap-2 my-1" hidden>
+          <span><i class="bi bi-arrow-down-up ov-label"></i> <span class="ov-label">Floors:</span>
+            <span id="control-floors"></span> <span id="control-floors-rel" class="text-warning"></span></span>
+          <form class="ms-auto" method="post" action="/control/floors/clear">
+            <button class="btn btn-sm btn-warning" type="submit"><i class="bi bi-x-lg"></i> Clear floors</button>
+          </form>
+        </div>
+        <div id="control-command-line">Command: <span class="cmd-value"><span id="control-command"></span><span
+          id="control-command-until"></span></span> <span id="control-command-rel" class="text-muted"></span>
+          <small id="control-command-note"></small></div>
+        <div>Applied: <span id="control-applied" class="badge"></span> <span id="control-error" class="text-danger"></span>
+          · <span id="control-reserve"></span></div>
+        <div id="control-warnings" class="text-warning"></div>
+        <div id="control-settings" class="settings-grid mt-2"></div>
+        <details class="mt-2">
+          <summary class="text-muted small">Manual override and floors</summary>
+        <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/override">
+          <div class="col-12">
+            <select class="form-select form-select-sm" name="mode">
+              <option value="auto">auto</option>
+              <option value="charge">charge</option>
+              <option value="export">export</option>
+              <option value="freeze_charge">freeze charge</option>
+              <option value="freeze_export">freeze export</option>
+              <option value="standby">standby</option>
+              <option value="ems_standby">EMS battery standby (test)</option>
+            </select>
+          </div>
+          <div class="col-12"><input class="form-control form-control-sm" name="power_w" type="number" min="100" placeholder="power W"></div>
+          <div class="col-12"><input class="form-control form-control-sm" name="target_soc" type="number" min="0" max="100" placeholder="target %"></div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
+            min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
+          <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Override</button></div>
+        </form>
+        <form class="row row-cols-lg-auto g-2 align-items-center mt-1" method="post" action="/control/floors">
+          <div class="col-12"><input class="form-control form-control-sm" name="min_soc" type="number" min="0" max="100" placeholder="min SoC %"></div>
+          <div class="col-12"><input class="form-control form-control-sm" name="reserve" type="number" min="0" max="100" placeholder="reserve %"></div>
+          <div class="col-12"><div class="input-group input-group-sm"><input class="form-control" name="duration_min" type="number"
+            min="1" max="720" value="60" required style="max-width: 5rem"><span class="input-group-text">min</span></div></div>
+          <div class="col-12"><button class="btn btn-sm btn-warning" type="submit">Set floors</button></div>
+        </form>
+        </details>
       </div>
     </div>
   <hr class="my-4">
@@ -89,14 +145,17 @@ window.eventSource = { addEventListener: (name, fn) => { (listeners[name] = list
 <script src="/static/js/control-calc.js"></script>
 <script src="/static/js/control-render.js"></script>
 <script>
-// ?control=plain: no override, command expires in 12 min; default: dashboard override for 7 h.
+// ?control=plain: no overrides, command expires in 12 min; default: dashboard override for 7 h plus a
+// 45 min floor override (6/6) with a discharge kick running.
 const regs = { ems_mode: 11, ems_power_limit: 2000, soc_upper_limit: 100, battery_discharge_depth: 10,
   battery_charge_current: 19.0, battery_discharge_current: 19.0, work_mode: 3 };
 const inMin = m => new Date(Date.now() + m * 60000).toISOString();
 const OVERRIDE = { mode: 'auto', effective_mode: 'charge', power_w: null, source: 'predbat', expires_at: inMin(12),
   override: { mode: 'charge', power_w: 2000, target_soc: null, until: inMin(420) }, reason: 'dashboard override',
-  reserve_soc: 12, applied: true, warnings: [], registers: regs, writes_today: 417 };
+  reserve_soc: 9, floor_override: { min_soc: 6, reserve: 6, until: inMin(45) }, effective_min_soc: 6,
+  effective_reserve_soc: 6, discharge_kick: true, applied: true, warnings: [], registers: regs, writes_today: 417 };
 const PLAIN = Object.assign({}, OVERRIDE, { effective_mode: 'auto', override: null, reason: 'auto from predbat',
+  floor_override: null, effective_min_soc: 9, effective_reserve_soc: 9, discharge_kick: false,
   registers: Object.assign({}, regs, { ems_mode: 1, ems_power_limit: 0 }) });
 renderControl(new URLSearchParams(location.search).get('control') === 'plain' ? PLAIN : OVERRIDE);
 </script>
