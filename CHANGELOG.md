@@ -8,6 +8,12 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- Inverter: goodwe pinned to `v0.4.10-piomar.3`, which fixes the ET battery
+  error/warning labels (`battery_error`, `battery_warning`): before, any alarm
+  in the low word (37006/37010, where all named bits are) decoded to an empty
+  label. The raw words `battery_error_l/_h` and `battery_warning_l/_h` are now
+  stored in data.db (new columns, added automatically) and sent in telemetry.
+  Upgrade: `venv/bin/python -m pip install -r requirements.txt`.
 - Control: floor override - a timed minimum SoC and/or reserve from the
   dashboard, `POST /control/floors` or MQTT `control/floors/set`, independent
   of the mode override; restarts a discharge blocked by the inverter's 5-point
