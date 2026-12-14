@@ -98,6 +98,14 @@ SELECTED_SENSORS = [
     'battery_discharge_limit',
     'battery_error',
     'battery_warning',
+    # Raw BMS alarm/warning words behind the two labels above (37006/37012,
+    # 37010/37013), kept so an alarm can be checked even where the label
+    # table has no name for a bit (goodwe < v0.4.10-piomar.3 also dropped
+    # the low word when decoding the labels).
+    'battery_error_l',
+    'battery_error_h',
+    'battery_warning_l',
+    'battery_warning_h',
     'warning_code',
     'diagnose_result_label',
     'error_codes',
