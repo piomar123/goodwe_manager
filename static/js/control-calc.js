@@ -73,11 +73,32 @@
     return groups;
   }
 
+  // The overridden floors only, e.g. "min SoC 6% · reserve 6%".
+  function floorsText(fo) {
+    var parts = [];
+    if (fo.min_soc != null) parts.push('min SoC ' + fo.min_soc + '%');
+    if (fo.reserve != null) parts.push('reserve ' + fo.reserve + '%');
+    return parts.join(' · ');
+  }
+
+  // The floors in use; the planner's reserve too when an override replaces it.
+  function floorsLine(c) {
+    var hasEffective = c.effective_reserve_soc !== undefined;
+    var reserve = hasEffective ? c.effective_reserve_soc : c.reserve_soc;
+    var line = 'Reserve ' + (reserve != null ? reserve + ' %' : 'not set');
+    if (hasEffective && reserve !== c.reserve_soc) {
+      line += ' (planner ' + (c.reserve_soc != null ? c.reserve_soc + ' %' : 'not set') + ')';
+    }
+    return (c.effective_min_soc != null ? 'Min SoC ' + c.effective_min_soc + ' % · ' : '') + line;
+  }
+
   var ControlCalc = {
     EMS_MODES: EMS_MODES,
     WORK_MODES: WORK_MODES,
     formatUntil: formatUntil,
     hasCommand: hasCommand,
+    floorsText: floorsText,
+    floorsLine: floorsLine,
     settingsGroups: settingsGroups,
   };
 

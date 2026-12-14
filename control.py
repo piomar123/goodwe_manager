@@ -7,12 +7,15 @@ here is based on is in the brainstorm notes of PR #40 (removed from the tree;
 see the commit history) and in MQTT_TOPICS.md / README.MD.
 """
 import json
+import logging
 import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, List, Mapping, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class Mode(str, Enum):
@@ -172,6 +175,80 @@ def command_from_dict(data: Mapping[str, Any]) -> Command:
 
 
 @dataclass(frozen=True)
+class FloorOverride:
+    """Timed replacement for the on-grid minimum SoC and/or the reserve."""
+    min_soc: Optional[int]
+    reserve: Optional[int]
+    expires_at: datetime
+
+
+def _floor_value(value: Any, what: str) -> Optional[int]:
+    if value is None:
+        return None
+    value = _number(value, what)
+    if not 0 <= value <= 100:
+        raise CommandError(f'{what} must be 0-100')
+    return int(value)
+
+
+def _build_floor_override(min_soc: Optional[int], reserve: Optional[int], minutes: Any,
+                          now: datetime) -> FloorOverride:
+    if min_soc is None and reserve is None:
+        raise CommandError('give min_soc and/or reserve')
+    minutes = _number(minutes, 'duration_min')
+    duration = timedelta(minutes=int(minutes))
+    if int(minutes) != minutes or not OVERRIDE_MIN <= duration <= OVERRIDE_MAX:
+        raise CommandError('duration must be whole minutes, 1 min - 12 h')
+    return FloorOverride(min_soc, reserve, now + duration)
+
+
+def make_floor_override(min_soc, reserve, duration_min, now: datetime) -> FloorOverride:
+    """From dashboard form values (strings, blanks allowed)."""
+    def number(raw, what):
+        if raw in (None, ''):
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            raise CommandError(f'{what} must be a number') from None
+    minutes = number(duration_min, 'duration_min')
+    if minutes is None:
+        raise CommandError('duration_min is required')
+    return _build_floor_override(_floor_value(number(min_soc, 'min_soc'), 'min_soc'),
+                                 _floor_value(number(reserve, 'reserve'), 'reserve'), minutes, now)
+
+
+def parse_floor_override(payload, now: datetime) -> Optional[FloorOverride]:
+    """From an MQTT control/floors/set payload; empty means clear (None)."""
+    text = payload.decode(errors='replace') if isinstance(payload, (bytes, bytearray)) else str(payload)
+    if text.strip() == '':
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise CommandError('invalid JSON') from None
+    if not isinstance(data, dict):
+        raise CommandError('expected a JSON object')
+    if data.get('duration_min') is None:
+        raise CommandError('duration_min is required')
+    return _build_floor_override(_floor_value(data.get('min_soc'), 'min_soc'),
+                                 _floor_value(data.get('reserve'), 'reserve'), data['duration_min'], now)
+
+
+def floor_to_dict(fo: FloorOverride) -> dict:
+    return {'min_soc': fo.min_soc, 'reserve': fo.reserve, 'expires_at': fo.expires_at.isoformat()}
+
+
+def floor_from_dict(data: Mapping[str, Any]) -> FloorOverride:
+    """Inverse of floor_to_dict; raises on anything malformed."""
+    expires = datetime.fromisoformat(data['expires_at'])
+    if expires.tzinfo is None:
+        raise ValueError('expires_at needs a timezone offset')
+    value = lambda v: None if v is None else int(v)
+    return FloorOverride(value(data['min_soc']), value(data['reserve']), expires)
+
+
+@dataclass(frozen=True)
 class ControlConfig:
     mode: str  # 'shadow' or 'on' ('off' means no ControlConfig at all)
     charge_current_a: float
@@ -244,14 +321,17 @@ class Sample:
     bms_charge_limit_a: Optional[float] = None
     bms_discharge_limit_a: Optional[float] = None
     off_grid: bool = False
+    battery_mode: Optional[int] = None  # GoodWe: 1 standby, 2 discharge, 3 charge
 
     @staticmethod
     def from_runtime(data: dict) -> 'Sample':
         soc = _float_or_none(data.get('battery_soc'))
         if soc is not None and not 0 <= soc <= 100:
             soc = None
+        battery_mode = _float_or_none(data.get('battery_mode'))
         return Sample(soc, _float_or_none(data.get('vbattery1')), _float_or_none(data.get('battery_charge_limit')),
-                      _float_or_none(data.get('battery_discharge_limit')), is_off_grid(data))
+                      _float_or_none(data.get('battery_discharge_limit')), is_off_grid(data),
+                      None if battery_mode is None else int(battery_mode))
 
 
 def is_off_grid(data: dict) -> bool:
@@ -266,11 +346,13 @@ def is_off_grid(data: dict) -> bool:
 TARGET_DEBOUNCE = timedelta(seconds=30)
 CHARGE_TARGET_HYSTERESIS = 3
 RESERVE_HYSTERESIS = 2
-RESERVE_WARN_BELOW = 10
+RESERVE_WARN_BELOW = 9
 OFF_GRID_RELEASE = timedelta(seconds=60)
 FLOOR_STEP = 3  # freeze floor follows a rising SoC in steps of this many points
 MIN_FLOOR_SAMPLES = 3  # freeze floor needs this many SoC samples (startup, after reconnect gaps)
 INVERTER_RESUME_MARGIN = 5  # inverter discharges again only this far above its minimum SoC
+KICK_TIMEOUT = timedelta(minutes=2)  # discharge kick: longest wait to start, and to see discharge
+BATTERY_STANDBY, BATTERY_DISCHARGING = 1, 2  # Sample.battery_mode
 
 
 class _Debounce:
@@ -320,7 +402,18 @@ class Executor:
         self._soc_window: deque = deque()  # (time, soc) of the last TARGET_DEBOUNCE
         self._floor: Optional[int] = None
         self._export_floor: Optional[int] = None
-        self._export_floor_reserve: Optional[int] = None  # the reserve it was set from
+        self._export_floor_key: Optional[tuple] = None  # (reserve, minimum) it was set from
+        self._floor_override: Optional[FloorOverride] = None
+        # After an override ends below the normal minimum: hold the minimum at
+        # the SoC (never above it, DoD Holding would charge from the grid).
+        self._restore_floor: Optional[int] = None
+        self._restore_check = False  # re-evaluate the restore floor once the SoC is known
+        # Discharge kick: after the minimum drops, the inverter stays idle until
+        # SoC >= old minimum + INVERTER_RESUME_MARGIN; writing 0 restarts it.
+        self._last_depth: Optional[int] = None  # last desired battery_discharge_depth
+        self._kick_from: Optional[int] = None  # armed: the depth the inverter stopped at
+        self._kick_armed_at: Optional[datetime] = None
+        self._kick_started: Optional[datetime] = None
         self._min_soc_hold = False
         self._guard_until: Optional[datetime] = None
 
@@ -350,9 +443,11 @@ class Executor:
         self._reset_latches()
 
     def persistent_state(self) -> dict:
-        """What survives a restart: the MQTT command and dashboard override."""
+        """What survives a restart: the MQTT command, dashboard override and floor override."""
         return {'command': None if self._command is None else command_to_dict(self._command),
-                'override': None if self._override is None else command_to_dict(self._override)}
+                'override': None if self._override is None else command_to_dict(self._override),
+                'floors': None if self._floor_override is None else floor_to_dict(self._floor_override),
+                'restore_floor': self._restore_floor}
 
     def restore(self, state: Mapping[str, Any], now: datetime) -> List[str]:
         """Put back a saved command/override that is still valid. Expired ones,
@@ -372,19 +467,92 @@ class Executor:
             if override.expires_at is not None and now < override.expires_at <= now + OVERRIDE_MAX:
                 self.set_override(override)
                 restored.append(f'override {override.mode.value} until {override.expires_at.isoformat()}')
+        floors = state.get('floors')
+        interim = None  # the lowered minimum in force when the process stopped
+        if floors is not None and self._floor_override is None:
+            try:
+                fo = floor_from_dict(floors)
+            except (KeyError, ValueError, TypeError) as e:
+                logger.warning(f'Ignoring unreadable saved floor override {floors!r}: {e}')
+            else:
+                if now < fo.expires_at <= now + OVERRIDE_MAX:
+                    self._floor_override = fo  # no kick, no restore floor: as if never interrupted
+                    restored.append(f'floors min_soc {fo.min_soc} reserve {fo.reserve} until {fo.expires_at.isoformat()}')
+                elif fo.expires_at <= now:
+                    interim = fo.min_soc  # ended while stopped
+        saved_restore = state.get('restore_floor')
+        if isinstance(saved_restore, int) and not isinstance(saved_restore, bool):
+            interim = saved_restore
+        if interim is not None and 0 <= interim < self._config.min_soc and self._restore_floor is None:
+            # Until the SoC is known: the last lowered minimum, then never above the SoC.
+            self._restore_floor, self._restore_check = int(interim), True
         return restored
 
     def set_reserve(self, soc: Optional[int]) -> None:
         if soc == self._reserve:
             return  # a re-send (the topic is retained, so every reconnect): keep the hold
+        before = self.effective_reserve
         self._reserve = soc
+        if self.effective_reserve != before:  # an override reserve keeps its hold
+            self._reset_reserve_latch()
+
+    def _reset_reserve_latch(self) -> None:
         self._reserve_latched = False
         self._reserve_deb.reset()
         self._reserve_release_deb.reset()
 
     @property
     def reserve(self) -> Optional[int]:
+        """The planner's reserve (control/reserve/set), override or not."""
         return self._reserve
+
+    @property
+    def floor_override(self) -> Optional[FloorOverride]:
+        return self._floor_override
+
+    @property
+    def effective_min_soc(self) -> int:
+        fo = self._floor_override
+        if fo is not None and fo.min_soc is not None:
+            return fo.min_soc
+        if self._restore_floor is not None:
+            return self._restore_floor
+        return self._config.min_soc
+
+    @property
+    def effective_reserve(self) -> Optional[int]:
+        fo = self._floor_override
+        return fo.reserve if fo is not None and fo.reserve is not None else self._reserve
+
+    def set_floor_override(self, fo: FloorOverride) -> None:
+        old = self._floor_override
+        if old is not None and (old.min_soc, old.reserve) == (fo.min_soc, fo.reserve):
+            self._floor_override = fo  # a re-send: only the expiry moves
+            return
+        self._change_floors(fo)
+
+    def clear_floor_override(self) -> None:
+        if self._floor_override is not None:
+            self._change_floors(None)
+
+    def _change_floors(self, fo: Optional[FloorOverride]) -> None:
+        before_min, before_reserve = self.effective_min_soc, self.effective_reserve
+        self._restore_floor, self._restore_check = None, False
+        if (fo is None or fo.min_soc is None) and before_min < self._config.min_soc:
+            # Back towards the normal minimum from a lowered one: never above the SoC.
+            if self._soc_window:
+                soc = int(self._steady_soc())
+                if soc < self._config.min_soc:
+                    self._restore_floor = soc
+            else:
+                self._restore_floor, self._restore_check = before_min, True
+        self._floor_override = fo
+        if self.effective_min_soc > before_min:
+            self._kick_started = self._kick_from = None  # a raised minimum ends a kick
+        if self.effective_reserve != before_reserve:
+            self._reset_reserve_latch()
+        if self.effective_min_soc < before_min and self._last_depth is not None:
+            self._kick_from, self._kick_armed_at = self._last_depth, None  # armed at the next tick
 
     @property
     def last_soc(self) -> Optional[float]:
@@ -403,6 +571,14 @@ class Executor:
         # (possibly garbage) sample must not be the only one the floor sees.
         while len(self._soc_window) > MIN_FLOOR_SAMPLES and now - self._soc_window[0][0] > TARGET_DEBOUNCE:
             self._soc_window.popleft()
+        if self._floor_override is not None and self._floor_override.expires_at <= now:
+            self._change_floors(None)
+        if self._restore_floor is not None and len(self._soc_window) >= MIN_FLOOR_SAMPLES:
+            soc = int(self._steady_soc())
+            if soc >= self._config.min_soc:
+                self._restore_floor, self._restore_check = None, False
+            elif self._restore_check:
+                self._restore_floor, self._restore_check = soc, False
         active, reason = self._active(now)  # always: keeps expiry running off-grid too
         off_grid = self._update_off_grid(sample.off_grid, now)
         if off_grid:
@@ -416,6 +592,7 @@ class Executor:
             # Holding charge from the grid. Standby still blocks charging.
             mode, reason = (Mode.FREEZE_EXPORT if mode is Mode.STANDBY else Mode.AUTO), 'waiting for SoC'
         self._update_floor(mode)
+        self._update_kick(mode, sample, off_grid, now)
         power = None
         if active is not None and mode in POWERED_MODES:
             power = active.power_w if active.mode in POWERED_MODES else (active.power_w or STANDBY_TOP_UP_W)
@@ -435,7 +612,29 @@ class Executor:
         if mode is not self._effective or self._since is None:
             self._since = now
         self._effective, self._reason, self._power_applied = mode, reason, power
+        self._last_depth = settings['battery_discharge_depth']
         return settings
+
+    def _update_kick(self, mode: Mode, sample: Sample, off_grid: bool, now: datetime) -> None:
+        if self._kick_started is not None:
+            if (sample.battery_mode == BATTERY_DISCHARGING or off_grid or mode is not Mode.AUTO
+                    or now >= self._kick_started + KICK_TIMEOUT):
+                logger.info(f'Discharge kick ended (battery_mode {sample.battery_mode}, mode {mode.value})')
+                self._kick_started = None
+            return
+        if self._kick_from is None:
+            return
+        if self._kick_armed_at is None:
+            self._kick_armed_at = now
+        if sample.battery_mode == BATTERY_DISCHARGING or now >= self._kick_armed_at + KICK_TIMEOUT:
+            self._kick_from = None  # not blocked, or the chance has passed
+            return
+        soc = sample.soc
+        if (not off_grid and mode is Mode.AUTO and sample.battery_mode == BATTERY_STANDBY and soc is not None
+                and self.effective_min_soc < soc < self._kick_from + INVERTER_RESUME_MARGIN):
+            logger.info(f'Discharge kick: minimum SoC 0 until the battery discharges (SoC {soc}, '
+                        f'stopped at {self._kick_from}, new minimum {self.effective_min_soc})')
+            self._kick_started, self._kick_from = now, None
 
     def _guarded(self, mode: Mode, settings: dict) -> dict:
         held = self._config.transition_power_w or MIN_POWER_W
@@ -443,7 +642,7 @@ class Executor:
                       'export': (EMS_DISCHARGE_PV, held)}[self._config.transition_via]
         depth = settings['battery_discharge_depth']
         if self._config.transition_floor == 'late':
-            depth = self._config.min_soc  # what charge mode had written
+            depth = self.effective_min_soc  # what charge mode had written
         elif mode in FLOOR_MODES and depth is not None:
             depth = min(100, depth + self._config.transition_floor_offset)
         return {**settings, 'ems_mode': ems, 'ems_power_limit': limit, 'battery_discharge_depth': depth}
@@ -456,7 +655,7 @@ class Executor:
         return min(soc for _, soc in self._soc_window)
 
     def _update_floor(self, mode: Mode) -> None:
-        min_soc, soc = self._config.min_soc, self._last_soc
+        min_soc, soc, reserve = self.effective_min_soc, self._last_soc, self.effective_reserve
         if mode in FLOOR_MODES:
             self._export_floor = None
             whole = int(self._steady_soc())
@@ -479,11 +678,12 @@ class Executor:
             # a later drop below it only gets a small hardware top-up, which
             # costs less than a register write per point of drift.
             self._floor = None
-            # A reserve change re-sets it (e.g. Predbat's car hold writes reserve = SoC)
-            if self._export_floor is None or self._reserve != self._export_floor_reserve:
-                self._export_floor, self._export_floor_reserve = min_soc, self._reserve
-                if self._reserve is not None and self._soc_window:
-                    self._export_floor = max(min_soc, min(self._reserve, int(self._steady_soc())))
+            # A reserve or minimum change re-sets it (e.g. Predbat's car hold
+            # writes reserve = SoC, or a floor override)
+            if self._export_floor is None or (reserve, min_soc) != self._export_floor_key:
+                self._export_floor, self._export_floor_key = min_soc, (reserve, min_soc)
+                if reserve is not None and self._soc_window:
+                    self._export_floor = max(min_soc, min(reserve, int(self._steady_soc())))
             self._min_soc_hold = False
             return
         if (self._floor is not None or self._export_floor is not None) and soc is not None and soc < min_soc + INVERTER_RESUME_MARGIN:
@@ -590,20 +790,21 @@ class Executor:
         return active.mode, reason
 
     def _apply_reserve(self, mode: Mode, sample: Sample, now: datetime, reason: str):
-        if mode is not Mode.AUTO or self._reserve is None:
+        reserve = self.effective_reserve
+        if mode is not Mode.AUTO or reserve is None:
             self._reserve_latched = False
             self._reserve_deb.reset()
             self._reserve_release_deb.reset()
             return mode, reason
         soc = sample.soc
         if self._reserve_latched:
-            if soc is not None and self._reserve_release_deb.update(soc >= self._reserve + RESERVE_HYSTERESIS, now):
+            if soc is not None and self._reserve_release_deb.update(soc >= reserve + RESERVE_HYSTERESIS, now):
                 self._reserve_latched = False
                 self._reserve_deb.reset()
                 self._reserve_release_deb.reset()
                 return mode, reason
             return Mode.FREEZE_CHARGE, 'reserve'
-        if soc is not None and self._reserve_deb.update(soc <= self._reserve, now):
+        if soc is not None and self._reserve_deb.update(soc <= reserve, now):
             self._reserve_latched = True
             return Mode.FREEZE_CHARGE, 'reserve'
         return mode, reason
@@ -621,9 +822,9 @@ class Executor:
         return clamped
 
     def _settings(self, mode: Mode, power: Optional[int]) -> dict:
-        c, d, m = self._config.charge_current_a, self._config.discharge_current_a, self._config.min_soc
+        c, d, m = self._config.charge_current_a, self._config.discharge_current_a, self.effective_min_soc
         ems, limit, charge_a, depth = {
-            Mode.AUTO: (EMS_AUTO, 0, c, m),
+            Mode.AUTO: (EMS_AUTO, 0, c, 0 if self._kick_started is not None else m),
             Mode.CHARGE: (EMS_CHARGE_BATTERY, power, c, m),
             Mode.EXPORT: (EMS_DISCHARGE_PV, power, c, m),
             Mode.FREEZE_CHARGE: (EMS_AUTO, 0, c, self._floor),
@@ -652,6 +853,11 @@ class Executor:
                 'mode': self._override.mode.value, 'power_w': self._override.power_w,
                 'target_soc': self._override.target_soc, 'until': iso(self._override.expires_at)},
             'reserve_soc': self._reserve,
+            'floor_override': None if self._floor_override is None else {
+                'min_soc': self._floor_override.min_soc, 'reserve': self._floor_override.reserve,
+                'until': iso(self._floor_override.expires_at)},
+            'effective_min_soc': self.effective_min_soc,
+            'effective_reserve_soc': self.effective_reserve,
             'reason': self._reason,
             'command_error': self._command_error,
             'shadow': self._config.mode == 'shadow',
@@ -661,11 +867,13 @@ class Executor:
             'freeze_floor': self._floor,
             'export_floor': self._export_floor,
             'transition_guard': self._guard_until is not None,
+            'discharge_kick': self._kick_started is not None,
         }
 
 
 def compute_warnings(readback: dict, eco_slots_enabled: Optional[list], reserve: Optional[int],
-                     initial_work_mode: Optional[int], min_soc_hold: Optional[int] = None) -> list:
+                     initial_work_mode: Optional[int], min_soc_hold: Optional[int] = None,
+                     min_soc: Optional[int] = None) -> list:
     warnings = []
     upper = readback.get('soc_upper_limit')
     if upper is not None and upper != 100:
@@ -678,6 +886,8 @@ def compute_warnings(readback: dict, eco_slots_enabled: Optional[list], reserve:
             warnings.append(f'eco slot {i} is enabled')
     if reserve is not None and reserve < RESERVE_WARN_BELOW:
         warnings.append(f'reserve {reserve}% is below {RESERVE_WARN_BELOW}% (near the BMS floor, SoC is unreliable there)')
+    if reserve is not None and min_soc is not None and reserve < min_soc:
+        warnings.append(f'reserve {reserve}% is below the minimum SoC {min_soc}% (it has no effect)')
     if min_soc_hold is not None:
         warnings.append(f'discharge may stay blocked until SoC reaches {min_soc_hold + INVERTER_RESUME_MARGIN}% '
                         f'(the inverter resumes {INVERTER_RESUME_MARGIN} points above its minimum SoC after a freeze)')

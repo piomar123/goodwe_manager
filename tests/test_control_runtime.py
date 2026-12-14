@@ -99,6 +99,32 @@ class ControlRuntimeTest(unittest.TestCase):
         run(rt, clock, 1)
         self.assertIsNone(mqtt.states[-1]['reserve_soc'])
 
+    def test_floors_message_sets_and_clears(self):
+        clock, inv, mqtt, rt = make()
+        rt.on_mqtt_message('control/floors/set', b'{"min_soc": 6, "duration_min": 30}')
+        run(rt, clock, 3)
+        self.assertEqual(mqtt.states[-1]['effective_min_soc'], 6)
+        self.assertIn(('battery_discharge_depth', 6), inv.writes)
+        rt.on_mqtt_message('control/floors/set', b'garbage')  # ignored, override kept
+        run(rt, clock, 1)
+        self.assertEqual(mqtt.states[-1]['effective_min_soc'], 6)
+        rt.on_mqtt_message('control/floors/set', b'')
+        run(rt, clock, 11)
+        self.assertEqual(mqtt.states[-1]['effective_min_soc'], 14)
+        self.assertIsNone(mqtt.states[-1]['floor_override'])
+
+    def test_warnings_use_effective_floors(self):
+        clock, inv, mqtt, rt = make()
+        rt.on_mqtt_message('control/reserve/set', b'25')
+        rt.set_floor_override(control.make_floor_override('12', '8', '30', T0))
+        run(rt, clock, 1)
+        self.assertEqual([w for w in mqtt.states[-1]['warnings'] if 'reserve' in w],
+                         ['reserve 8% is below 9% (near the BMS floor, SoC is unreliable there)',
+                          'reserve 8% is below the minimum SoC 12% (it has no effect)'])
+        rt.clear_floor_override()
+        run(rt, clock, 11)
+        self.assertEqual([w for w in mqtt.states[-1]['warnings'] if 'reserve' in w], [])
+
     def test_state_published_on_change_and_every_10s(self):
         clock, inv, mqtt, rt = make()
         run(rt, clock, 25)
@@ -259,6 +285,16 @@ class CommandPersistenceTest(unittest.TestCase):
 
         self.assertEqual(mqtt2.states[-1]['mode'], 'auto')
         self.assertNotIn(('ems_mode', 11), inv2.writes)
+
+    def test_floor_override_survives_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'state.json')
+            clock, inv, mqtt, rt = make(state_path=path)
+            rt.set_floor_override(control.make_floor_override('6', '6', '30', T0))
+            run(rt, clock, 2)
+            clock2, inv2, mqtt2, rt2 = make(state_path=path)
+            run(rt2, clock2, 1)
+            self.assertEqual(mqtt2.states[-1]['floor_override']['min_soc'], 6)
 
     def test_override_is_restored_until_it_ends(self):
         clock, inv, mqtt, rt = make(state_path=self.path)

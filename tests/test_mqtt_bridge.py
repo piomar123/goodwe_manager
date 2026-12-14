@@ -320,7 +320,8 @@ class MqttBridgeControlTest(unittest.TestCase):
             received = []
             bridge.set_control_handler(lambda suffix, payload: received.append((suffix, payload)))
             await bridge.connect()
-            self.assertEqual(client.subscribed, [('goodwe/control/set', 1), ('goodwe/control/reserve/set', 1)])
+            self.assertEqual(client.subscribed, [('goodwe/control/set', 1), ('goodwe/control/reserve/set', 1),
+                                                ('goodwe/control/floors/set', 1)])
             await client.inbox.put(FakeMessage('goodwe/control/set', b'{"mode":"auto"}'))
             await client.inbox.put(FakeMessage('goodwe/control/reserve/set', b'25'))
             await asyncio.sleep(0.01)

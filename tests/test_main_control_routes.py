@@ -30,6 +30,8 @@ class ControlRoutesDisabledTest(unittest.TestCase):
             self.assertEqual(client.get('/control/state').status_code, 404)
             self.assertEqual(client.post('/control/override', data={}).status_code, 404)
             self.assertEqual(client.post('/control/override/clear').status_code, 404)
+            self.assertEqual(client.post('/control/floors', data={}).status_code, 404)
+            self.assertEqual(client.post('/control/floors/clear').status_code, 404)
 
 
 class ControlRoutesEnabledTest(unittest.TestCase):
@@ -79,6 +81,21 @@ class ControlRoutesEnabledTest(unittest.TestCase):
         response = self.client.post('/control/override/clear')
         self.assertEqual(response.status_code, 302)
         self.runtime.clear_override.assert_called_once()
+
+    def test_floors_valid(self):
+        response = self.client.post('/control/floors', data={'min_soc': '9', 'reserve': '', 'duration_min': '60'})
+        self.assertEqual(response.status_code, 302)
+        fo = self.runtime.set_floor_override.call_args.args[0]
+        self.assertEqual((fo.min_soc, fo.reserve), (9, None))
+
+    def test_floors_invalid_is_400(self):
+        response = self.client.post('/control/floors', data={'min_soc': '', 'reserve': '', 'duration_min': '60'})
+        self.assertEqual(response.status_code, 400)
+        self.runtime.set_floor_override.assert_not_called()
+
+    def test_floors_clear(self):
+        self.assertEqual(self.client.post('/control/floors/clear').status_code, 302)
+        self.runtime.clear_floor_override.assert_called_once()
 
 
 class ControlConfigTest(unittest.TestCase):
