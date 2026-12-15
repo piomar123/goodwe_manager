@@ -34,8 +34,8 @@ A map of named price values (in zł/kWh, no unit conversion):
 
 ```yaml
 prices:
-  cheap: 0.6907
-  expensive: 1.3078
+  cheap: 0.6845
+  expensive: 1.3016
 ```
 
 Names are referenced by `bands[*].price` and `default_price` below.

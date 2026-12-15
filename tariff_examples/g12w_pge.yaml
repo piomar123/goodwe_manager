@@ -11,8 +11,8 @@
 components:
   total:
     prices:
-      cheap: 0.6907      # off-peak (strefa tańsza), zł/kWh gross, all taxes incl.
-      expensive: 1.3078  # peak (strefa droższa), zł/kWh gross, all taxes incl.
+      cheap: 0.6845      # off-peak (strefa tańsza), zł/kWh gross, all taxes incl.
+      expensive: 1.3016  # peak (strefa droższa), zł/kWh gross, all taxes incl.
 
     season_boundaries:
       summer:
