@@ -73,6 +73,9 @@
       <div class="col-6 col-md-3">
         <div>Net investment</div>
         <div class="card-value">{{ '%.0f' % payback.investment_pln }} zł</div>
+        {% for inv in payback.investments if inv['from'] %}
+        <div class="small">incl. {{ '%.0f' % inv.pln }} zł from {{ inv['from'] }}</div>
+        {% endfor %}
         <div>{{ '%.1f' % (100 * payback.paid_back_fraction) }}% paid back</div>
       </div>
       {% endif %}
@@ -151,7 +154,9 @@
   <script>
     (function () {
       const rows = {{ cumulative | tojson }};
-      const investment = {{ payback.investment_pln | tojson }};
+      const investments = {{ payback.investments | tojson }};
+      // Investment counted on a day: undated entries always, dated ones from their day.
+      const investmentOn = day => investments.reduce((sum, inv) => sum + (!inv.from || inv.from <= day ? inv.pln : 0), 0);
       let total = 0;
       const labels = [], values = [];
       rows.forEach(r => { total += r.savings || 0; labels.push(r.day); values.push(Math.round(total)); });
@@ -159,8 +164,8 @@
         label: 'Cumulative savings, zł', data: values, borderColor: ChartTheme.seriesColor(0),
         backgroundColor: ChartTheme.withAlpha(ChartTheme.seriesColor(0), 0.2), fill: true, pointRadius: 0, borderWidth: 2,
       }];
-      if (investment) {
-        datasets.push({ label: 'Net investment, zł', data: labels.map(() => investment),
+      if (investments.length) {
+        datasets.push({ label: 'Net investment, zł', data: labels.map(investmentOn), stepped: true,
           borderColor: ChartTheme.seriesColor(1), borderDash: [6, 4], pointRadius: 0, borderWidth: 1.5 });
       }
       const axis = { ticks: { color: ChartTheme.axisTickColor }, border: { color: ChartTheme.axisBorderColor },

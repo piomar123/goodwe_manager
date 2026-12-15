@@ -78,8 +78,13 @@ BMS_CONFIG: Optional[bms_poller.BmsConfig] = None
 TARIFF_IMPORT_CONFIG = os.environ.get('TARIFF_IMPORT_CONFIG')
 RCE_EXPORT_GRANULARITY = os.environ.get('RCE_EXPORT_GRANULARITY', '15min')
 RCE_EXPORT_NEGATIVE_PRICES = os.environ.get('RCE_EXPORT_NEGATIVE_PRICES', 'zero')
-# Net investment for the /stats payback line, zl (0 hides it).
-INVESTMENT_NET_PLN = float(os.environ.get('INVESTMENT_NET_PLN', 0) or 0)
+# Net investment for the /stats payback line, zl (0 hides it); dated extra
+# investments as 'YYYY-MM-DD:amount', e.g. '29300,2026-12-08:8000'.
+try:
+    INVESTMENT_NET_PLN = settlement.parse_investments(os.environ.get('INVESTMENT_NET_PLN'))
+except ValueError as e:
+    logging.getLogger(__name__).warning(f"Ignoring INVESTMENT_NET_PLN: {e}")
+    INVESTMENT_NET_PLN = []
 # Invalid CONTROL_* values fail startup on purpose - better than silently
 # running without the control the user configured.
 CONTROL_CONFIG = control.config_from_env(os.environ)

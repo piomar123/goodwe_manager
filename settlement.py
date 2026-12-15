@@ -377,13 +377,47 @@ def daily(conn: sqlite3.Connection, month: str) -> List[dict]:
         (month + '-%',)))
 
 
-def payback(rows_by_day: List[Tuple[str, float]], investment_pln: float, today: date) -> dict:
-    """Cumulative savings against the net investment, with a payback date
-    projected from the last 365 days' savings rate."""
+Investment = Tuple[Optional[date], float]
+
+
+def parse_investments(text: Optional[str]) -> List[Investment]:
+    """INVESTMENT_NET_PLN: comma-separated amounts in zl, each either plain
+    (counts from the start) or 'YYYY-MM-DD:amount' (counts from that day),
+    e.g. '29300,2026-12-08:8000'. Zero amounts are dropped."""
+    result = []
+    for part in (text or '').split(','):
+        part = part.strip()
+        if not part:
+            continue
+        start = None
+        if ':' in part:
+            day, part = part.split(':', 1)
+            start = date.fromisoformat(day.strip())
+        amount = float(part)
+        if amount:
+            result.append((start, amount))
+    return result
+
+
+def investment_on(investments: List[Investment], day: str) -> float:
+    """Investment counted on `day` ('YYYY-MM-DD')."""
+    return sum(a for start, a in investments if start is None or start.isoformat() <= day)
+
+
+def payback(rows_by_day: List[Tuple[str, float]], investments, today: date) -> dict:
+    """Cumulative savings against the net investment (all entries, dated
+    ones included), with a payback date projected from the last 365 days'
+    savings rate. `investments` is parse_investments' list or a plain zl
+    amount."""
+    if isinstance(investments, (int, float)):
+        investments = [(None, float(investments))] if investments else []
+    investment_pln = sum(a for _, a in investments)
     total = sum(s for _, s in rows_by_day)
     last_year_start = (today - timedelta(days=365)).isoformat()
     last_year = [s for d, s in rows_by_day if d >= last_year_start]
     result = {'total_pln': round(total, 2), 'investment_pln': investment_pln,
+              'investments': [{'from': start.isoformat() if start else None, 'pln': a}
+                              for start, a in investments],
               'paid_back_fraction': (total / investment_pln) if investment_pln else None,
               'per_year_pln': None, 'payback_date': None}
     if last_year:

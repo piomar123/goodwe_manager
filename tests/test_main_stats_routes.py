@@ -52,6 +52,13 @@ class StatsRoutesTest(unittest.TestCase):
         self.assertIn("initStickyTableHeader(document.getElementById('monthly-table'))", page)
         self.assertIn("initStickyTableHeader(document.getElementById('daily-table'))", page)
 
+    def test_stats_page_shows_dated_investment(self):
+        with patch.object(main, 'INVESTMENT_NET_PLN', settlement.parse_investments('29300,2026-12-08:8000')):
+            page = self.client.get('/stats?month=2025-12').get_data(as_text=True)
+        self.assertIn('37300 zł', page)
+        self.assertIn('incl. 8000 zł from 2026-12-08', page)
+        self.assertIn('"from": "2026-12-08"', page)
+
     def test_stats_page_works_with_no_data(self):
         conn = storage.init_db_sync(self.db_path, sensor_columns())
         conn.execute("DELETE FROM daily_settlement")

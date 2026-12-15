@@ -81,7 +81,10 @@ the grid operator settles and what PV and the battery saved:
   default 7.1, x the hour's max SoC).
 - A cumulative savings chart against `INVESTMENT_NET_PLN` (net of
   subsidies and tax relief) with a payback date projected from the last
-  12 months. `/stats/daily.csv` downloads every day.
+  12 months. Later additions (e.g. a battery expansion) go in as dated
+  entries, `INVESTMENT_NET_PLN=29300,2026-12-08:8000`: they count in the
+  total and the payback date, and the chart's investment line steps up
+  on their day. `/stats/daily.csv` downloads every day.
 
 The data is the inverter's grid meter, so expect a few % difference from
 the bill; fixed monthly fees aren't included. Rows live in `data.db`'s

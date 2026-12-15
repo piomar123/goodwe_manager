@@ -190,10 +190,36 @@ class PaybackTest(unittest.TestCase):
     def test_projects_payback_from_last_year_rate(self):
         today = date(2026, 1, 1)
         rows = [((today - timedelta(days=i)).isoformat(), 10.0) for i in range(1, 366)]
-        result = settlement.payback(rows, investment_pln=7300.0, today=today)
+        result = settlement.payback(rows, 7300.0, today)
         self.assertAlmostEqual(result['total_pln'], 3650.0)
         self.assertAlmostEqual(result['per_year_pln'], 3650.0)
         self.assertEqual(result['payback_date'], (today + timedelta(days=365)).isoformat())
+
+
+    def test_dated_investment_counts_in_total_and_chart_steps(self):
+        today = date(2026, 12, 15)
+        rows = [((today - timedelta(days=i)).isoformat(), 10.0) for i in range(1, 366)]
+        investments = settlement.parse_investments('29300, 2026-12-08:8000')
+        result = settlement.payback(rows, investments, today)
+        self.assertAlmostEqual(result['investment_pln'], 37300.0)
+        self.assertEqual(result['investments'], [{'from': None, 'pln': 29300.0},
+                                                 {'from': '2026-12-08', 'pln': 8000.0}])
+        remaining = 37300.0 - 3650.0
+        self.assertEqual(result['payback_date'], (today + timedelta(days=round(remaining / 10.0))).isoformat())
+        self.assertEqual(settlement.investment_on(investments, '2026-12-07'), 29300.0)
+        self.assertEqual(settlement.investment_on(investments, '2026-12-08'), 37300.0)
+
+    def test_plain_number_still_works(self):
+        self.assertEqual(settlement.parse_investments('29300'), [(None, 29300.0)])
+        self.assertEqual(settlement.parse_investments(''), [])
+        self.assertEqual(settlement.parse_investments('0'), [])
+        result = settlement.payback([('2026-01-01', 5.0)], 7300.0, date(2026, 1, 2))
+        self.assertEqual(result['investment_pln'], 7300.0)
+
+    def test_bad_investment_entry_raises(self):
+        for text in ('abc', '2026-13-01:100', '2026-12-08:', '2026-12-08:x'):
+            with self.assertRaises(ValueError, msg=text):
+                settlement.parse_investments(text)
 
 
 class ExpectedDaysTest(unittest.TestCase):
