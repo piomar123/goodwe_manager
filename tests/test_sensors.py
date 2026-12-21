@@ -185,6 +185,11 @@ class SensorColumnsTest(unittest.TestCase):
         self.assertEqual(column_names[:len(DB_SENSORS)], DB_SENSORS)
         self.assertIn('_hourly_meter_export', column_names)
 
+    def test_stores_raw_bms_alarm_words_as_numbers(self):
+        columns = dict(sensor_columns())
+        for name in ('battery_error_l', 'battery_error_h', 'battery_warning_l', 'battery_warning_h'):
+            self.assertEqual(columns[name], 'REAL')
+
     def test_excludes_daily_reset_counters_kept_ephemeral_for_mqtt_only(self):
         column_names = {name for name, _ in sensor_columns()}
 
