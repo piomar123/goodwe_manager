@@ -41,16 +41,23 @@ class StatsRoutesTest(unittest.TestCase):
                 os.remove(self.db_path + suffix)
 
     def test_stats_page_lists_months_year_totals_and_selected_month(self):
-        with patch.object(main, 'INVESTMENT_NET_PLN', 29300.0):
+        with patch.object(main, 'INVESTMENT_NET_PLN', 20000.0):
             response = self.client.get('/stats?month=2025-12')
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
         self.assertIn('2025-12', page)
         self.assertIn('2026-01', page)
         self.assertIn('Daily 2025-12', page)
-        self.assertIn('29300 zł', page)
+        self.assertIn('20000 zł', page)
         self.assertIn("initStickyTableHeader(document.getElementById('monthly-table'))", page)
         self.assertIn("initStickyTableHeader(document.getElementById('daily-table'))", page)
+
+    def test_stats_page_shows_dated_investment(self):
+        with patch.object(main, 'INVESTMENT_NET_PLN', settlement.parse_investments('20000,2025-06-01:5000')):
+            page = self.client.get('/stats?month=2025-12').get_data(as_text=True)
+        self.assertIn('25000 zł', page)
+        self.assertIn('incl. 5000 zł from 2025-06-01', page)
+        self.assertIn('"from": "2025-06-01"', page)
 
     def test_stats_page_works_with_no_data(self):
         conn = storage.init_db_sync(self.db_path, sensor_columns())
