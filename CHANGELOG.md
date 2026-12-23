@@ -8,6 +8,10 @@ grouped under `Unreleased` until that changes.
 
 ### Changed
 
+- Control: a dashboard override to `auto` now ignores the planner's reserve
+  (`control/reserve/set`) while it runs. Before, a reserve raised by the
+  planner's hold kept the battery frozen under the override. A reserve set by
+  a floor override still applies.
 - Inverter: goodwe pinned to `v0.4.10-piomar.3`, which fixes the ET battery
   error/warning labels (`battery_error`, `battery_warning`): before, any alarm
   in the low word (37006/37010, where all named bits are) decoded to an empty

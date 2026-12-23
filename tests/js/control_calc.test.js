@@ -70,5 +70,7 @@ test('floorsLine shows the floors in use and the planner reserve when it differs
   assert.equal(floorsLine({ effective_min_soc: 6, effective_reserve_soc: 6, reserve_soc: 9 }),
     'Min SoC 6 % · Reserve 6 % (planner 9 %)');
   assert.equal(floorsLine({ effective_min_soc: 9, effective_reserve_soc: null, reserve_soc: null }), 'Min SoC 9 % · Reserve not set');
+  assert.equal(floorsLine({ effective_min_soc: 9, effective_reserve_soc: null, reserve_soc: 90 }),
+    'Min SoC 9 % · Reserve ignored (planner 90 %)');  // dashboard override to auto
   assert.equal(floorsLine({ reserve_soc: 12 }), 'Reserve 12 %');  // older state without the effective fields
 });
