@@ -522,7 +522,11 @@ class Executor:
     @property
     def effective_reserve(self) -> Optional[int]:
         fo = self._floor_override
-        return fo.reserve if fo is not None and fo.reserve is not None else self._reserve
+        if fo is not None and fo.reserve is not None:
+            return fo.reserve
+        if self._override is not None and self._override.mode is Mode.AUTO:
+            return None  # the planner's hold is what this override is meant to stop
+        return self._reserve
 
     def set_floor_override(self, fo: FloorOverride) -> None:
         old = self._floor_override
