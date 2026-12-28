@@ -263,7 +263,7 @@ Invalid commands are rejected (the current one stays) and reported in `control/s
 
 ## `control/reserve/set` (subscribed, retained)
 
-Integer SoC % software reserve; empty payload clears it. In `auto`, SoC at or below it (for 30 s) switches to `freeze_charge` until SoC is 2 points above. In `freeze_export` the on-grid minimum SoC is set to it instead (`export_floor` in the state; never above the SoC, set when the freeze starts or the reserve changes, not lowered as the SoC falls), so the battery stops covering the house at the reserve without charging from PV.
+Integer SoC % software reserve; empty payload clears it. In `auto`, SoC at or below it (for 30 s) switches to `freeze_charge` until SoC is 2 points above. In `freeze_export` the on-grid minimum SoC is set to it instead (`export_floor` in the state; never above the SoC, set when the freeze starts or the reserve changes, not lowered as the SoC falls), so the battery stops covering the house at the reserve without charging from PV. A dashboard override to `auto` ignores it while it runs (a planner's hold may have raised it to the SoC), so the battery discharges down to the minimum SoC; a reserve set by a floor override still applies.
 
 ## `control/floors/set` (subscribed; publish it *not* retained)
 
@@ -300,7 +300,7 @@ override.
 
 `reserve_soc` is always the reserve from `control/reserve/set` (Home Assistant reads it back, so an override
 there would make the planner re-send its value); `effective_min_soc` / `effective_reserve_soc` are the floors
-in use, `floor_override` is `{"min_soc", "reserve", "until"}` while one runs.
+in use (`effective_reserve_soc` is null while a dashboard `auto` override ignores the reserve), `floor_override` is `{"min_soc", "reserve", "until"}` while one runs.
 
 `applied` is true only when the last read-back of all five mode settings matches what `effective_mode` needs. `off_grid` is true during a grid outage (and 60 s after it), when everything is held at `auto`.
 

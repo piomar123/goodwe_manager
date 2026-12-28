@@ -387,6 +387,78 @@ class ExecutorReserveTest(unittest.TestCase):
         ex.set_reserve(25)
         self.assertEqual(ex.tick(S(25), at(32))['battery_discharge_depth'], 25)
 
+    def test_auto_override_ignores_the_planner_reserve(self):
+        # A planner hold raises the reserve to about the SoC, which used to leave
+        # the battery frozen under the auto override.
+        ex = control.Executor(CFG)
+        ex.set_reserve(90)
+        ex.submit(Command(Mode.FREEZE_CHARGE, target_soc=89, source='predbat', expires_at=at(900)))
+        for t in range(0, 41):
+            frozen = ex.tick(S(90), at(t))
+        self.assertEqual(frozen['battery_discharge_depth'], 90)
+        ex.set_override(Command(Mode.AUTO, source='dashboard', expires_at=at(600)))
+        for t in range(41, 120):
+            self.assertEqual(ex.tick(S(90), at(t))['battery_discharge_depth'], 14)
+        snap = ex.snapshot(at(119))
+        self.assertEqual((snap['effective_mode'], snap['reason']), ('auto', 'dashboard override'))
+        self.assertEqual((snap['reserve_soc'], snap['effective_reserve_soc']), (90, None))
+
+    def test_planner_reserve_applies_again_after_the_auto_override(self):
+        for how in ('expired', 'cleared'):
+            with self.subTest(how):
+                ex = control.Executor(CFG)
+                ex.set_reserve(90)
+                ex.set_override(Command(Mode.AUTO, source='dashboard', expires_at=at(60)))
+                self.assertEqual(ex.tick(S(85), at(59))['battery_discharge_depth'], 14)
+                if how == 'cleared':
+                    ex.clear_override()
+                ex.tick(S(85), at(60))
+                self.assertEqual(ex.tick(S(85), at(91))['battery_discharge_depth'], 85)
+                self.assertEqual(ex.snapshot(at(91))['reason'], 'reserve')
+
+    def test_planner_hold_freezes_again_when_the_auto_override_ends(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(90)
+        ex.submit(Command(Mode.FREEZE_CHARGE, target_soc=85, source='predbat', expires_at=at(900)))
+        ex.set_override(Command(Mode.AUTO, source='dashboard', expires_at=at(60)))
+        for t in range(0, 60):
+            self.assertEqual(ex.tick(S(85), at(t))['battery_discharge_depth'], 14)
+        self.assertEqual(ex.tick(S(85), at(60))['battery_discharge_depth'], 85)
+        self.assertEqual(ex.snapshot(at(60))['effective_mode'], 'freeze_charge')
+
+    def test_restored_auto_override_still_ignores_the_planner_reserve(self):
+        before = control.Executor(CFG)
+        before.set_override(Command(Mode.AUTO, source='dashboard', expires_at=at(120)))
+        ex = control.Executor(CFG)
+        ex.restore(json.loads(json.dumps(before.persistent_state())), at(10))
+        ex.set_reserve(90)  # the retained reserve arrives after the restart
+        for t in range(10, 120):
+            self.assertEqual(ex.tick(S(85), at(t))['battery_discharge_depth'], 14)
+        self.assertEqual(ex.snapshot(at(119))['reserve_soc'], 90)
+        ex.tick(S(85), at(120))
+        self.assertEqual(ex.tick(S(85), at(151))['battery_discharge_depth'], 85)
+
+    def test_auto_override_keeps_a_reserve_from_the_floor_override(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(90)
+        ex.set_floor_override(control.FloorOverride(None, 50, at(600)))
+        ex.set_override(Command(Mode.AUTO, source='dashboard', expires_at=at(600)))
+        ex.tick(S(50), at(0))
+        ex.tick(S(50), at(1))
+        self.assertEqual(ex.tick(S(50), at(31))['battery_discharge_depth'], 50)
+        self.assertEqual(ex.snapshot(at(31))['effective_reserve_soc'], 50)
+
+    def test_other_overrides_and_planner_auto_keep_the_planner_reserve(self):
+        ex = control.Executor(CFG)
+        ex.set_reserve(60)
+        ex.submit(Command(Mode.AUTO, source='predbat'))
+        ex.tick(S(50), at(0))
+        ex.tick(S(50), at(1))
+        self.assertEqual(ex.tick(S(50), at(31))['battery_discharge_depth'], 50)
+        ex.set_override(Command(Mode.FREEZE_EXPORT, source='dashboard', expires_at=at(600)))
+        self.assertEqual(ex.tick(S(70), at(32))['battery_discharge_depth'], 50)
+        self.assertEqual(ex.snapshot(at(32))['effective_reserve_soc'], 60)
+
     def test_reserve_cleared(self):
         ex = control.Executor(CFG)
         ex.set_reserve(25)

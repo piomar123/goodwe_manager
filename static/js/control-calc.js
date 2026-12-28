@@ -85,7 +85,8 @@
   function floorsLine(c) {
     var hasEffective = c.effective_reserve_soc !== undefined;
     var reserve = hasEffective ? c.effective_reserve_soc : c.reserve_soc;
-    var line = 'Reserve ' + (reserve != null ? reserve + ' %' : 'not set');
+    var ignored = hasEffective && reserve == null && c.reserve_soc != null;  // dashboard override to auto
+    var line = 'Reserve ' + (reserve != null ? reserve + ' %' : ignored ? 'ignored' : 'not set');
     if (hasEffective && reserve !== c.reserve_soc) {
       line += ' (planner ' + (c.reserve_soc != null ? c.reserve_soc + ' %' : 'not set') + ')';
     }
