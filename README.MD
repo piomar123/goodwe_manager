@@ -200,10 +200,13 @@ keeps the last mode.
 
 Before `on`: disable the eco mode slots (they still act in `auto`; enabled
 ones show up as warnings), and while control is on, change the on-grid
-minimum SoC through `CONTROL_MIN_SOC` or a floor override, not SolarGo - the executor rewrites
-it. A dashboard override to `auto` also ignores the planner's reserve, so it ends a hold: the
-battery covers the house down to the minimum SoC (or to a floor override's reserve). To change other settings in SolarGo, set a dashboard override to `auto`
-first, otherwise an active command is re-applied within ~10 s.
+minimum SoC through `CONTROL_MIN_SOC` or a floor override, not SolarGo - the
+executor rewrites it. To change other settings in SolarGo, set a dashboard
+override to `auto` first, otherwise an active command is re-applied within ~10 s.
+
+A dashboard override to `auto` also ignores the planner's reserve, so it ends a
+hold: the battery covers the house down to the minimum SoC. This drops a standing
+reserve too; to keep one, add a floor override with a reserve.
 
 ## Shadow scan off while off-grid (optional)
 
